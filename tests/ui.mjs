@@ -1,18 +1,5 @@
 import assert from 'node:assert/strict'
-import {
-  csv,
-  day,
-  directory,
-  money,
-  month,
-  percent,
-  plural,
-  range,
-  shift,
-  ticks,
-  turn,
-  weeks,
-} from '../web/shared.ts'
+import { csv, day, money, month, percent, plural, range, shift, ticks, turn, weeks } from '../web/shared.ts'
 assert.equal(money('9223372036854775807').replace(/\s/g, ''), '92233720368547758,07₽')
 assert.equal(money('-105050', false).replace(/\s/g, ''), '−1051₽')
 assert.equal(money(null), '—')
@@ -31,32 +18,6 @@ const file = csv([
   },
 ])
 assert(file.includes(`"' =1";"'=2";"'+1; ""Тест""";-3100;"Покупка";"'@x";""`))
-const entry = {
-  merchant_key: 'x',
-  account: 'main',
-  bank: 'Банк',
-  named: true,
-  net: '1',
-  kind: 'expense',
-  category: 'Спорт',
-}
-const text = directory({
-  rows: [
-    { ...entry, merchant: 'Зал' },
-    { ...entry, merchant: 'Зал' },
-    { ...entry, merchant: 'Частный перевод', named: false },
-    { ...entry, merchant: 'Подарок', renamed_from: 'Зал' },
-    { ...entry, merchant: 'Няня Маша', personal: true, source_name: '[ЛИЦО7]' },
-    { ...entry, merchant: 'Репетитор Оля', personal: true, source_name: 'friend1' },
-    { ...entry, merchant: 'Свой счёт', net: '0', kind: 'transfer' },
-  ],
-  known_categories: ['Спорт'],
-})
-// Вместо имени, данного человеку, в промпт идёт псевдоним из выписки. Метка в нём не нужна.
-assert.equal(
-  text,
-  'Счета\nmain — Банк\nПродавцы и категории\nЗал — Спорт\nfriend1 — Спорт\nКатегории\nСпорт',
-)
 assert.equal(day('2026-05-07'), '7 мая')
 assert.equal(range('2026-10-07', '2026-10-13'), '7–13 окт')
 assert.equal(range('2025-12-31', '2026-01-06'), '31 дек 2025–6 янв')

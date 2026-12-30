@@ -67,9 +67,6 @@ export type Entry = {
   merchant: string
   merchant_key: string
   renamed_from: string
-  // Название, которое владелец дал человеку, телефону или счёту. source_name — как в выписке.
-  personal: boolean
-  source_name: string
   rule_keys: string[]
   named: boolean
   city: string
@@ -294,26 +291,6 @@ export function explanation(t: Entry) {
   if (t.kind === 'refund') return 'Уменьшает расходы по дате возврата. Покупка может быть вне периода'
   if (included(t)) return kinds[t.kind] + ' · входит в расходы'
   return (t.status === 'unresolved' ? 'Назначение не подтверждено' : kinds[t.kind]) + ' · не входит в расходы'
-}
-// Текст для ручной вставки в промпт. Приложение никуда его не отправляет.
-export function directory(data: Report) {
-  const accounts = new Map(data.rows.map((t) => [t.account, t.bank]))
-  const merchants = new Map<string, string>()
-  for (const t of data.rows) {
-    if (!t.named || t.renamed_from || !(included(t) || t.kind === 'loan_payment')) continue
-    // Личное название остаётся в приложении. Метки из разбора PDF в ручном промпте ничего не значат.
-    const name = t.personal ? t.source_name : t.merchant
-    if (!/\[[А-ЯЁ]+\d+\]/.test(name)) merchants.set(name, t.category)
-  }
-  const lines = (items: string[]) => items.sort((a, b) => a.localeCompare(b, 'ru')).join('\n')
-  return [
-    'Счета',
-    lines([...accounts].map(([id, bank]) => id + ' — ' + bank)),
-    'Продавцы и категории',
-    lines([...merchants].map(([name, cat]) => name + (cat ? ' — ' + cat : ''))),
-    'Категории',
-    data.known_categories.join(', '),
-  ].join('\n')
 }
 export function csv(rows: Entry[]) {
   const quote = (s: string) =>

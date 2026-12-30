@@ -78,8 +78,7 @@ svg {
 /* Кнопки и поля */
 button,
 input,
-select,
-textarea {
+select {
   font: inherit;
   color: inherit;
   max-width: 100%;
@@ -93,8 +92,7 @@ input[type='radio'] {
 }
 button,
 select,
-input,
-textarea {
+input {
   background: white;
   border: 1px solid #dce3e4;
   border-radius: 10px;
@@ -104,15 +102,13 @@ textarea {
   font-weight: 500;
 }
 input,
-select,
-textarea {
+select {
   display: block;
   color: #172e31;
   width: 100%;
   margin-top: 4px;
 }
-input[type='file'],
-textarea {
+input[type='file'] {
   padding: 9px 13px;
 }
 button:hover,
@@ -483,8 +479,7 @@ section,
 }
 section,
 .cards,
-.two,
-.help {
+.two {
   margin-bottom: 16px;
 }
 .two,

@@ -1,18 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Aliases } from './Aliases'
 import { Extract, type Choice } from './Extract'
-import {
-  api,
-  date,
-  directory,
-  money,
-  reveal,
-  statuses,
-  type Alias,
-  type Doc,
-  type Report,
-  type Raw,
-} from './shared'
+import { api, date, money, reveal, statuses, type Alias, type Doc, type Report, type Raw } from './shared'
 
 type Preview = {
   token: string
@@ -26,14 +15,6 @@ type Preview = {
   delta: string
 }
 type Upload = { transactions: string; statements: string; choices: Record<string, number> }
-async function read(file: File) {
-  const bytes = await file.arrayBuffer()
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    throw Error('Файл должен быть в UTF-8')
-  }
-}
 function describe(row: Raw, aliases: Alias[]) {
   return [
     date(row.date),
@@ -121,13 +102,11 @@ function Document({
   )
 }
 export function Import({ data, reload }: { data: Report; reload: (done: boolean | null) => Promise<void> }) {
-  const [files, setFiles] = useState<Record<string, File | undefined>>({})
   const [upload, setUpload] = useState<Upload>()
   const [preview, setPreview] = useState<Preview>()
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [copied, setCopied] = useState(false)
   // Выписки PDF, из которых собрана текущая сверка. После импорта они уходят из очереди.
   const [choice, setChoice] = useState<Choice>()
   const [version, setVersion] = useState(0)
@@ -180,45 +159,6 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean 
           })
         }}
       />
-      <details className="help">
-        <summary>Загрузить готовые CSV и JSON</summary>
-        <section>
-          <p>Выберите два файла одной партии. Проверка не меняет базу.</p>
-          <fieldset disabled={busy}>
-            <div className="two">
-              {['transactions.csv', 'statements.json'].map((name, i) => (
-                <label key={name}>
-                  {name}
-                  <input
-                    type="file"
-                    accept={i ? '.json' : '.csv'}
-                    onChange={(e) => {
-                      reset()
-                      setFiles({ ...files, [i]: e.target.files?.[0] })
-                    }}
-                  />
-                </label>
-              ))}
-            </div>
-            <button
-              className="primary"
-              disabled={!files[0] || !files[1]}
-              onClick={() =>
-                run(async () => {
-                  reset()
-                  await check({
-                    transactions: await read(files[0]!),
-                    statements: await read(files[1]!),
-                    choices: {},
-                  })
-                })
-              }
-            >
-              Проверить файлы
-            </button>
-          </fieldset>
-        </section>
-      </details>
       {preview && upload && (
         <section ref={result}>
           <h2>Сверка перед импортом</h2>
@@ -244,7 +184,7 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean 
             ))}
             <div className="notice">
               {preview.blocked ? (
-                'Партия заблокирована. Исправьте ошибки в файлах.'
+                'Партия заблокирована. Уберите выписку с ошибкой и разберите её снова, можно другой моделью.'
               ) : preview.unresolved ? (
                 'Уточните возможные совпадения.'
               ) : preview.empty ? (
@@ -302,30 +242,6 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean 
       )}
       {error && <p role="alert">{error}</p>}
       <Aliases data={data} reload={() => reload(null)} />
-      {data.rows.length > 0 && (
-        <section>
-          <h2>Справочник для промпта</h2>
-          <p>
-            Нужен только для ручного разбора через prompts/PDF_TO_CSV.md. Вставьте его в промпт, чтобы
-            названия счетов, продавцов и категорий не менялись. Проверьте текст, прежде чем отправлять его
-            внешней модели.
-          </p>
-          <details>
-            <summary>Показать текст</summary>
-            <textarea readOnly rows={12} value={directory(data)} aria-label="Текст справочника" />
-          </details>
-          <button
-            onClick={() =>
-              run(async () => {
-                await navigator.clipboard.writeText(directory(data))
-                setCopied(true)
-              })
-            }
-          >
-            {copied ? 'Скопировано ✓' : 'Скопировать справочник'}
-          </button>
-        </section>
-      )}
       <section>
         <h2>История партий</h2>
         {!data.batches.length && <p>Здесь появятся подтверждённые выписки.</p>}

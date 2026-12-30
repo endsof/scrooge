@@ -500,10 +500,6 @@ class Finance(unittest.TestCase):
                 "Нет категории у 2 из 5 покупок и возвратов",
             ],
         )
-        prompt = (ROOT.parent / "prompts" / "PDF_TO_CSV.md").read_text(encoding="utf8")
-        self.assertIn((ROOT / "suggestions/transactions.csv").read_text().split("\n")[0], prompt)
-        for category in CATEGORIES:
-            self.assertIn(category, prompt)
         # База помнит версию формата каждой партии.
         self.load(upload())
         self.load(upload("suggestions"))
@@ -943,7 +939,7 @@ class Finance(unittest.TestCase):
         self.assertLessEqual(insights.NEEDED, set(CATEGORIES))
 
     def test_pseudonym_stays_instead_of_name(self):
-        """В ручном импорте человек записан псевдонимом. Его имя из правила не уходит в модель."""
+        """В партии из готовых файлов человек записан псевдонимом. Имя из правила не уходит в модель."""
         u = upload("suggestions")
         u.transactions = u.transactions.replace(
             "Перевод СБП,Перевод получателю,,expense,,,",

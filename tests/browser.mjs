@@ -94,13 +94,27 @@ try {
       ),
     )
   }
+  // На экране выбирают только PDF. Вымышленные выписки из examples подставляем как готовый разбор.
+  let sample
+  await page.route('**/api/extract/*', async (route) => {
+    const answers = sample
+    if (!answers) return route.continue()
+    const action = route.request().url().split('/').pop()
+    // После импорта выписка уходит из очереди, дальше отвечает настоящий сервер.
+    if (action === 'finish') sample = undefined
+    await route.fulfill({ json: answers[action] })
+  })
   async function preview(name) {
-    const manual = page.getByText('Загрузить готовые CSV и JSON')
-    if (!(await page.getByLabel('transactions.csv').isVisible())) await manual.click()
-    for (const file of ['transactions.csv', 'statements.json']) {
-      await page.getByLabel(file).setInputFiles('examples/' + name + '/' + file)
+    const read = (file) => readFile('examples/' + name + '/' + file, 'utf8')
+    const job = { id: 1, label: name, status: 'ready', model: 'Пример', usage: {}, parts: [] }
+    sample = {
+      state: { jobs: [job], accounts: [], connected: { codex: true } },
+      build: { transactions: await read('transactions.csv'), statements: await read('statements.json') },
+      finish: {},
     }
-    await click('Проверить файлы')
+    await page.reload()
+    await nav('Импорт')
+    await click('Сверить выписки · 1')
     await page.getByText('Сверено', { exact: true }).first().waitFor({ state: 'visible' })
     await width()
   }
@@ -112,6 +126,7 @@ try {
   }
   await preview('month')
   await click('Отменить')
+  await page.getByText('Сверка перед импортом').waitFor({ state: 'detached' })
   await preview('month')
   await click('Подтвердить импорт')
   await total(6100)
@@ -346,8 +361,6 @@ try {
     /Операций · 2[\s\S]*Есть правило/,
   )
   await nav('Импорт')
-  await page.getByText('Показать текст').click()
-  assert.match(await page.getByLabel('Текст справочника').inputValue(), /Ozon — Маркетплейсы и техника/)
   await width()
   // Две выписки PDF · разбор, счета, сверка, пары по меткам.
   const pdf = (name) => ({
