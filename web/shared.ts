@@ -11,7 +11,7 @@ export const kinds: Record<string, string> = {
   savings: 'Сбережения',
   investment: 'Инвестиции',
   cashback: 'Кешбэк',
-  loan_payment: 'Платёж по займу',
+  loan_payment: 'Платёж по кредиту или рассрочке',
   loan_received: 'Получение займа',
 }
 export const statuses: Record<string, string> = {
@@ -72,6 +72,8 @@ export type Entry = {
   city: string
   origin: string
   pair: number | null
+  // Платёж по кредиту, по которому узнан этот.
+  like: number | null
   once: boolean
   trips: number[]
   selected: boolean

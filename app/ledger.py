@@ -32,16 +32,24 @@ DEPOSIT = re.compile(
     r"\bна вклад\b|\bсо? вклада\b|\b(?:открыти|пополнени|закрыти)\w+ вклада\b"
     r"|\b(?:karta\W*vklad|vklad\W*karta|карта\W*вклад|вклад\W*карта)\b"
 )
+# Банк прямо пишет о погашении. Кредитная карта сюда не относится, у неё свой тип.
+LOAN = re.compile(
+    r"\bпогашени\w+ (?:\w+ ){0,2}?(?:займ[ау]|рассрочк[еи]|кредит[ау])\b"
+    r"|\bплат[её]ж\w* по (?:займу|рассрочке|кредиту)\b"
+)
 BANK = "Банковские поля"
 HINT = "Подсказка импорта"
 RULE = "Правило владельца"
 OWNER = "Владелец"
 SELF = "Перевод себе"
+MONTHLY = "Повторяет платёж по кредиту"
 UNDO = "Отмена решения"
 # Минут между сторонами перевода, при которых пара считается вероятной.
 PAIR_MINUTES = 10
 # Дней, если номер счёта второй стороны прямо указан в операции. Межбанк бывает небыстрым.
 PAIR_DAYS = 3
+# Дней между соседними платежами по рассрочке. Срок сдвигают выходные и досрочное погашение.
+MONTH = range(21, 41)
 
 
 def labelled(t):
@@ -78,6 +86,8 @@ def bank_kind(raw, description, hint):
     # Чужой вклад и проценты по своему — не перекладывание собственных денег.
     if DEPOSIT.search(text) and "процент" not in text and not re.search(r"лицо|телефон", text):
         return "savings"
+    if LOAN.search(text) and "процент" not in text and not re.search(r"лицо|телефон", text):
+        return "loan_payment"
     if any(word in raw for word in ("перевод", "сбп", "пополнен")):
         return "card_payment" if hint == "card_payment" else "transfer"
     return ""
@@ -92,8 +102,8 @@ def classify(r):
         kind, origin = hint or "unknown", HINT if hint else BANK
     elif kind == "transfer" and hint in ("savings", "investment"):
         kind, origin = hint, HINT
-    elif (kind, hint) == ("savings", "transfer"):
-        pass  # Вклад — уточнение перевода, а не спор с ним.
+    elif kind in ("savings", "loan_payment") and hint == "transfer":
+        pass  # Вклад и погашение займа — уточнение перевода, а не спор с ним.
     elif kind != "cash" and hint and hint != kind and not {hint, kind} <= TRANSFERS:
         kind = "unknown"
     if not fits(kind, r["amount_minor"]):
@@ -176,6 +186,52 @@ def outward(t):
     return t["source_name"] if t["personal"] else t["merchant_name"]
 
 
+def instalments(rows):
+    """Платежи по рассрочке, которые банк назвал просто переводом.
+
+    Основание — известный платёж по кредиту на ту же сумму с того же счёта примерно за месяц до
+    или после. Найденный платёж сам становится основанием для следующего.
+    """
+
+    def suits(t, base):
+        row = t["sources"][0]["row"]
+        named = aliases.labels(row["description"] + row.get("merchant", ""))
+        return (
+            t["status"] == "unresolved"
+            and t["origin"] != OWNER
+            and t["kind"] in TRANSFERS | {"unknown"}
+            # Встречная операция говорит о переводе между своими счетами.
+            and not (t["candidates"] or t["to_accounts"] or t["to_self"])
+            and not any(n.startswith(("ЛИЦО", "ТЕЛЕФОН")) for n in named)
+            and (not t["named"] or t["merchant_key"] == base["merchant_key"])
+        )
+
+    def days(t):
+        return date.fromisoformat(t["date"]).toordinal()
+
+    groups = defaultdict(list)
+    for t in rows.values():
+        if t["amount"] < 0 and not t["pair"]:
+            groups[t["account"], t["amount"]].append(t)
+    for group in groups.values():
+        queue = [t for t in group if t["kind"] == "loan_payment"]
+        while queue:
+            base = queue.pop()
+            for side in (-1, 1):
+                near = [
+                    t
+                    for t in group
+                    if side * (days(t) - days(base)) in MONTH
+                    and (t["kind"] == "loan_payment" or suits(t, base))
+                ]
+                # Два подходящих перевода за один месяц — вопрос владельцу.
+                if len(near) == 1 and near[0]["kind"] != "loan_payment":
+                    near[0].update(
+                        kind="loan_payment", origin=MONTHLY, status="proposed", like=base["id"]
+                    )
+                    queue.append(near[0])
+
+
 def entries(db, active=None):
     active = rules(db) if active is None else active
     known = aliases.load(db)
@@ -205,6 +261,8 @@ def entries(db, active=None):
                 sources=[],
                 trips=[],
                 pair=None,
+                # Платёж по кредиту, по которому узнан этот.
+                like=None,
                 candidates=[],
                 history=[],
             )
@@ -309,6 +367,7 @@ def entries(db, active=None):
                 for o in sorted(possible.get(-t["amount"], []), key=distance)
                 if o["account"] != t["account"] or cancels(t) or cancels(o)
             ]
+    instalments(result)
     for trip in trips.load(db).values():
         for t in result.values():
             if trips.belongs(t, trip):

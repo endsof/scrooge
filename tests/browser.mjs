@@ -235,6 +235,29 @@ try {
   await page.getByText('История решений').waitFor()
   assert.equal(await page.getByText('Отменить решение').count(), 0)
   await click('Закрыть ×')
+  // Карточка узнанной рассрочки ведёт к платежу, по которому она узнана.
+  let known
+  await page.route('**/api/report', async (route) => {
+    const response = await route.fetch()
+    const json = await response.json()
+    known = json.rows.at(-1).id
+    for (const row of json.rows) if (row.id !== known) row.like = known
+    await route.fulfill({ response, json })
+  })
+  await click('Весь период')
+  await total(15431)
+  await page.locator('.marked .row').first().click()
+  await page.getByText('Похоже на рассрочку', { exact: true }).waitFor()
+  await page.locator('dialog select').first().selectOption('loan_payment')
+  await page.getByText(/^Такие же переводы с этого счёта/).waitFor()
+  await width()
+  await page.getByRole('button', { name: new RegExp('^№ ' + known + ' ·') }).click()
+  await page.getByText('Операция № ' + known, { exact: true }).waitFor()
+  assert.equal(await page.getByText('Похоже на рассрочку').count(), 0)
+  await click('Закрыть ×')
+  await page.unroute('**/api/report')
+  await click('Мар')
+  await total(8331)
   // Свой календарь · два клика в любом порядке, стрелки, Escape, быстрый период.
   const calendar = page.getByRole('group', { name: 'Календарь' })
   const pick = (name) => calendar.getByRole('button', { name, exact: true }).click()

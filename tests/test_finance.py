@@ -487,6 +487,149 @@ class Finance(unittest.TestCase):
         self.assertEqual(kind("Выдача наличных", "expense")[0], "cash")
         self.assertEqual(kind("Прочее", "refund", 100), ("refund", ledger.HINT))
 
+        # Погашение, прямо названное банком, важнее общей подсказки «перевод».
+        for raw, text in (
+            ("", "Досрочное погашение займа"),
+            ("Перевод", "Погашение задолженности по кредиту"),
+            ("Прочие операции", "Платёж по рассрочке за ноябрь"),
+        ):
+            for hint in ("transfer", "loan_payment", "unknown"):
+                self.assertEqual(kind(raw, hint, -100, text), ("loan_payment", ledger.BANK), text)
+        # Кредитная карта, проценты, покупка и долг человеку сюда не относятся.
+        for raw, hint, text, found in (
+            ("Перевод", "card_payment", "Погашение кредитной карты", "card_payment"),
+            ("", "interest", "Проценты, погашение займа", "interest"),
+            ("Оплата", "expense", "Платёж по рассрочке", "expense"),
+            ("Перевод", "transfer", "ЛИЦО3 погашение займа", "transfer"),
+        ):
+            self.assertEqual(kind(raw, hint, -100, text)[0], found, text)
+
+    def transfers(self, *rows, account="demo_loans"):
+        """Выписка из одних переводов. Строка — дата, сумма в копейках, описание и поля по желанию."""
+        header = (ROOT / "month/transactions.csv").read_text(encoding="utf8").split("\n")[0]
+        lines = []
+        for n, (day, amount, text, *extra) in enumerate(rows, 1):
+            fields = dict.fromkeys(header.split(","), "") | dict(
+                statement_id="x", row_no=n, page=1, date=day, date_basis="operation"
+            )
+            fields |= dict(amount_minor=amount, currency="RUB", description=text, hint="transfer")
+            fields |= extra[0] if extra else {}
+            lines.append(",".join(str(v) for v in fields.values()))
+        amounts = [r[1] for r in rows]
+        statement = dict(
+            statement_id="x",
+            source_label=account,
+            account_id=account,
+            bank="Демо Заём",
+            account_type="debit",
+            currency="RUB",
+            period_start="2026-01-01",
+            period_end="2026-12-31",
+            period_basis="operation",
+            pages=1,
+            exported_rows=len(rows),
+            printed_count=len(rows),
+            credits_minor=sum(a for a in amounts if a > 0),
+            debits_minor=-sum(a for a in amounts if a < 0),
+            opening_minor=None,
+            closing_minor=None,
+            balance_basis="unknown",
+            issues=[],
+        )
+        self.load(
+            Upload(
+                transactions="\n".join([header, *lines]) + "\n",
+                statements=json.dumps(dict(schema_version="1.1", statements=[statement])),
+            )
+        )
+
+    def found(self, account="demo_loans"):
+        """Номера строк, в которых приложение само узнало платёж по рассрочке."""
+        rows = [r for r in self.report()["rows"] if r["account"] == account]
+        return [r["sources"][0]["row"]["row_no"] for r in rows if r["origin"] == ledger.MONTHLY]
+
+    def test_instalments(self):
+        text = "Внутренний перевод на договор "
+        self.transfers(
+            ("2026-08-07", -412300, text + "11"),
+            ("2026-09-07", -412300, text + "12"),
+            ("2026-10-05", -412300, text + "13"),
+            ("2026-11-01", -412300, "Досрочное погашение займа"),
+            # Другая сумма, приход, слишком близко и слишком далеко.
+            ("2026-10-06", -412400, text + "14"),
+            ("2026-11-05", -412300, text + "15"),
+            ("2026-06-01", -412300, text + "16"),
+        )
+        rows = self.report()["rows"]
+        self.assertEqual(self.found(), [1, 2, 3])
+        # Каждый платёж ссылается на соседний, цепочка ведёт к строке банка.
+        chain = {r["sources"][0]["row"]["row_no"]: r for r in rows}
+        self.assertEqual(
+            [chain[n]["like"] for n in (1, 2, 3, 4)],
+            [chain[2]["id"], chain[3]["id"], chain[4]["id"], None],
+        )
+        self.assertEqual({chain[n]["status"] for n in (1, 2, 3)}, {"proposed"})
+        data = self.report()
+        self.assertEqual([(p["count"], p["total"]) for p in data["loans"]], [(4, 4 * 412300)])
+        self.assertEqual(data["metrics"]["net_expenses"], 0)
+        self.assertEqual(data["metrics"]["unresolved_outgoing"], 412400 + 2 * 412300)
+        # Тот же платёж с другого счёта к этой рассрочке не относится.
+        self.transfers(("2026-10-05", -412300, text + "17"), account="demo_other")
+        self.assertEqual((self.found(), self.found("demo_other")), ([1, 2, 3], []))
+
+    def test_instalments_doubt(self):
+        """Всё, что может быть не рассрочкой, остаётся на разборе."""
+        text = "Внутренний перевод на договор "
+        loan = "Погашение займа"
+        self.transfers(
+            # Два перевода за один месяц.
+            ("2026-03-02", -100100, text + "21"),
+            ("2026-03-06", -100100, text + "22"),
+            ("2026-04-03", -100100, loan),
+            # Платёж за этот месяц уже известен.
+            ("2026-03-04", -200200, loan),
+            ("2026-03-06", -200200, text + "23"),
+            ("2026-04-04", -200200, loan),
+            # Перевод человеку, по телефону и названному получателю.
+            ("2026-03-04", -300300, "Перевод для [ЛИЦО1]"),
+            ("2026-04-04", -300300, loan),
+            ("2026-03-04", -400400, "Перевод по номеру [ТЕЛЕФОН2]"),
+            ("2026-04-04", -400400, loan),
+            ("2026-03-04", -500500, "Перевод", dict(merchant="friend1")),
+            ("2026-04-04", -500500, loan),
+            # Есть встречное зачисление на другой счёт.
+            ("2026-03-04", -600600, text + "24"),
+            ("2026-04-04", -600600, loan),
+            # Покупка на ту же сумму.
+            ("2026-03-04", -700700, "Магазин", dict(raw_type="Оплата", hint="expense")),
+            ("2026-04-04", -700700, loan),
+        )
+        self.transfers(("2026-03-04", 600600, "Пополнение"), account="demo_other")
+        self.assertEqual(self.found(), [])
+        self.assertEqual(self.report()["metrics"]["net_expenses"], 700700)
+
+    def test_instalments_by_owner(self):
+        text = "Внутренний перевод на договор "
+        self.transfers(*((f"2026-0{m}-10", -150000, text + str(m)) for m in range(3, 7)))
+        ids = {r["date"]: r["id"] for r in self.report()["rows"]}
+        # Одинаковые суммы сами по себе ничего не доказывают, так же пополняют и свои счета.
+        self.assertEqual(self.found(), [])
+
+        def edit(day, kind):
+            with db.session(True) as c:
+                ledger.edit(c, ledger.Edit(tx=ids[day], kind=kind, category="", once=False))
+
+        edit("2026-04-10", "loan_payment")
+        self.assertEqual(self.found(), [1, 3, 4])
+        # Решение владельца важнее и прерывает цепочку.
+        edit("2026-05-10", "transfer")
+        self.assertEqual(self.found(), [1])
+        for day in ("2026-05-10", "2026-04-10"):
+            with db.session(True) as c:
+                ledger.undo(c, ids[day])
+        self.assertEqual(self.found(), [])
+        self.assertEqual(self.report()["metrics"]["unresolved_outgoing"], 600000)
+
     def test_suggestions_optional(self):
         u = upload()
         u.transactions = u.transactions.replace(",merchant,category,city", "", 1)

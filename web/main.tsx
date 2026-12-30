@@ -44,6 +44,7 @@ function Detail({
   reload: () => Promise<void>
 }) {
   const rows = data.rows
+  const like = rows.find((o) => o.id === t.like)
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
@@ -107,6 +108,18 @@ function Detail({
           </small>
         </article>
       ))}
+      {like && (
+        <article>
+          <b>Похоже на рассрочку</b>
+          <p>
+            Та же сумма ушла с этого счёта примерно за месяц до или после. Если это не она, смените
+            назначение.
+          </p>
+          <button onClick={() => open(like.id)}>
+            № {like.id} · {date(like.date)} · {like.description} · {money(like.amount)} ↗
+          </button>
+        </article>
+      )}
       <fieldset disabled={busy}>
         {(t.pair ? [t.pair] : t.candidates).map((id) => {
           const other = rows.find((o) => o.id === id)!
@@ -166,6 +179,12 @@ function Detail({
               Пояснение
               <input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />
             </label>
+            {kind === 'loan_payment' && (
+              <p>
+                Такие же переводы с этого счёта в соседние месяцы приложение тоже отметит. Отмена решения
+                вернёт их на разбор.
+              </p>
+            )}
             {kind === 'expense' && (
               <label>
                 <input type="checkbox" checked={once} onChange={(e) => setOnce(e.target.checked)} />
