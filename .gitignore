@@ -1,5 +1,4 @@
 private/
-**/private/
 data/
 backups/
 reports/
@@ -14,10 +13,8 @@ imports/
 *.log
 .env
 .env.*
-!.env.example
 *.pem
 __pycache__/
-.pytest_cache/
 .venv/
 node_modules/
 dist/

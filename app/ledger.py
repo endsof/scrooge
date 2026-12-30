@@ -172,15 +172,6 @@ def in_force(history):
     return history[n]["id"] if n >= 0 else None
 
 
-def undone(change, last):
-    """Номер отменённого решения или None. Прежние версии отменяли последнюю запись без номера."""
-    found = json.loads(change["value"]).get("undoes")
-    if found or not last or change["reason"] != UNDO:
-        return found
-    swapped = (change["value"], change["previous"]) == (last["previous"], last["value"])
-    return last["id"] if swapped else None
-
-
 def outward(t):
     """Название для внешней модели. Имя, данное владельцем человеку, остаётся в приложении."""
     return t["source_name"] if t["personal"] else t["merchant_name"]
@@ -307,22 +298,21 @@ def entries(db, active=None):
         # Общее описание вроде «Перевод» не определяет получателя, поэтому нужен продавец.
         if kind and t["named"] and fits(kind, t["amount"]):
             t.update(kind=kind, origin=RULE, status="proposed")
-    last = {}
     for change in db.execute("SELECT * FROM decisions ORDER BY id"):
         t = result.get(change["tx"])
         if t:
+            value = json.loads(change["value"])
             t["history"].append(
                 dict(
                     id=change["id"],
                     at=change["created"],
                     reason=change["reason"],
-                    value=json.loads(change["value"]),
-                    undoes=undone(change, last.get(t["id"])),
+                    value=value,
+                    undoes=value.get("undoes"),
                 )
             )
-            last[t["id"]] = change
     # Правило может дать человеку личное название. Название, известное из выписок, личным не считается.
-    # В партиях из готовых файлов метки нет, поэтому человеком может быть любой получатель перевода.
+    # Имя могло остаться без метки, поэтому человеком считается любой получатель перевода.
     given = {
         merchant_key(t["merchant_name"])
         for t in result.values()

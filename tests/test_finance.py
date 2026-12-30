@@ -964,26 +964,6 @@ class Finance(unittest.TestCase):
             count = c.execute("SELECT count(*) FROM decisions WHERE tx=?", (tx,)).fetchone()[0]
         self.assertEqual(count, 10)
 
-        # Прежние версии меняли местами последнюю запись. Состояние базы остаётся тем же.
-        def swap():
-            with db.session(True) as c:
-                c.execute(
-                    """INSERT INTO decisions(tx,previous,value,reason) SELECT tx,value,previous,
-                    'Отмена решения' FROM decisions WHERE tx=? ORDER BY id DESC LIMIT 1""",
-                    (tx,),
-                )
-
-        for swaps, expected in ((1, [first, clean]), (2, [second, first, clean])):
-            edit("Дом")
-            edit("Подарки")
-            for _ in range(swaps):
-                swap()
-            for step in expected:
-                self.assertEqual(state(), step)
-                if step != clean:
-                    undo()
-            self.assertRaises(ValueError, undo)
-
     def test_insights_habits(self):
         """Дни недели и время суток считаются по покупкам за весь период, а не за последний месяц."""
         self.month()
@@ -1092,8 +1072,8 @@ class Finance(unittest.TestCase):
         self.assertNotIn("Жильё и ЖКХ" + saving, found)
         self.assertLessEqual(insights.NEEDED, set(CATEGORIES))
 
-    def test_pseudonym_stays_instead_of_name(self):
-        """В партии из готовых файлов человек записан псевдонимом. Имя из правила не уходит в модель."""
+    def test_unlabelled_person_stays_local(self):
+        """Получатель перевода может быть человеком и без метки. Имя из правила не уходит в модель."""
         u = upload("suggestions")
         u.transactions = u.transactions.replace(
             "Перевод СБП,Перевод получателю,,expense,,,",
