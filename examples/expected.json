@@ -20,5 +20,22 @@
   "after_identical_reimport": {"new_transactions": 0, "net_expenses": 610000},
   "after_overlap_only": {"new_transactions": 1, "matched_rows": 2, "unique_transactions": 17, "net_expenses": 670000},
   "after_confirm_d06_only": {"unique_transactions": 16, "net_expenses": 710000, "unresolved_outgoing": 300000},
-  "after_confirm_d06_and_overlap": {"unique_transactions": 17, "net_expenses": 770000}
+  "after_confirm_d06_and_overlap": {"unique_transactions": 17, "net_expenses": 770000},
+  "suggestions": {
+    "period": ["2026-03-01", "2026-03-31"],
+    "statements": 2,
+    "unique_transactions": 17,
+    "credits": 6340000,
+    "debits": 2323050,
+    "purchases": 5,
+    "gross_purchases": 358050,
+    "refunds": 40000,
+    "net_expenses": 333050,
+    "median_purchase": 60000,
+    "by_hint": 238050,
+    "salary": 0,
+    "unresolved_outgoing": 1950000
+  },
+  "suggestions_after_pairs": {"net_expenses": 333050, "unresolved_outgoing": 650000},
+  "suggestions_after_rule": {"net_expenses": 833050, "unresolved_outgoing": 150000}
 }

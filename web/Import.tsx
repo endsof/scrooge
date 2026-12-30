@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api, date, money, statuses, type Doc, type Report, type Raw } from './shared'
+import { api, date, directory, money, statuses, type Doc, type Report, type Raw } from './shared'
 
 type Preview = {
   token: string
@@ -106,6 +106,7 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
   const latest = data.batches.find((b) => !b.rolled_back)
   function reset() {
     setPreview(undefined)
@@ -230,6 +231,29 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean)
         </fieldset>
       </section>
       {error && <p role="alert">{error}</p>}
+      {data.rows.length > 0 && (
+        <section>
+          <h2>Справочник для промпта</h2>
+          <p>
+            Вставьте его в промпт следующего месяца, чтобы названия счетов, продавцов и категорий не менялись.
+            Проверьте текст, прежде чем отправлять его внешней модели.
+          </p>
+          <details>
+            <summary>Показать текст</summary>
+            <textarea readOnly rows={12} value={directory(data)} aria-label="Текст справочника" />
+          </details>
+          <button
+            onClick={() =>
+              run(async () => {
+                await navigator.clipboard.writeText(directory(data))
+                setCopied(true)
+              })
+            }
+          >
+            {copied ? 'Скопировано ✓' : 'Скопировать справочник'}
+          </button>
+        </section>
+      )}
       <section>
         <h2>История партий</h2>
         {!data.batches.length && <p>Здесь появятся подтверждённые выписки.</p>}

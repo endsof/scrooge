@@ -106,10 +106,55 @@ try {
   await page.getByText(/отменена/).waitFor()
   await nav('Обзор')
   await total(7100)
+  // Формат 1.1 · подсказки, общее подтверждение пар, правила.
+  await nav('Импорт')
+  await preview('suggestions')
+  await page.getByText('Новые категории — Поездки по городу').waitFor()
+  await click('Подтвердить импорт')
+  await total(10431)
+  await nav('На разбор')
+  await width()
+  await click('Подтвердить выбранные · 3')
+  await page.getByText(/Вероятные пары/).waitFor({ state: 'detached' })
+  await page.locator('.row').filter({ hasText: 'Капремонт' }).first().click()
+  await page.getByLabel('Назначение для всех операций').selectOption('expense')
+  await click('Показать изменения')
+  await page.getByText(/Изменится операций · 2/).waitFor()
+  await width()
+  await click('Сохранить правило')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await nav('Обзор')
+  await total(15431)
+  await nav('Продавцы')
+  await width()
+  await page.locator('.row').filter({ hasText: 'OZON.RU' }).click()
+  await page.getByLabel('Название продавца').fill('Ozon')
+  await click('Показать изменения')
+  await page.getByText(/Изменится операций · 1/).waitFor()
+  await click('Сохранить правило')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.reload()
+  await total(15431)
+  await nav('Продавцы')
+  assert.match(
+    await page.locator('.row').filter({ hasText: 'Ozon' }).first().innerText(),
+    /Операций · 2[\s\S]*Есть правило/,
+  )
+  await nav('Импорт')
+  await page.getByText('Показать текст').click()
+  assert.match(await page.getByLabel('Текст справочника').inputValue(), /Ozon — Маркетплейсы и техника/)
+  await width()
+  await nav('Обзор')
   await page.setViewportSize({ width: 1280, height: 850 })
   await width()
+  if (process.env.SHOTS) {
+    for (const name of ['Обзор', 'Продавцы', 'На разбор']) {
+      await nav(name)
+      await page.screenshot({ path: path.join(process.env.SHOTS, name + '.png'), fullPage: true })
+    }
+  }
   assert.deepEqual(errors, [])
-  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, 1280 px')
+  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, 1280 px')
 } finally {
   await browser?.close()
   if (server.exitCode === null) {

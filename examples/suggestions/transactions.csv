@@ -1,0 +1,18 @@
+statement_id,row_no,page,bank_tx_id,date,date_basis,time,posted_date,amount_minor,currency,raw_type,description,balance_after_minor,hint,merchant,category,city
+march_a,1,1,,2026-03-01,operation,09:00,,5000000,RUB,Зачисление,Аванс,,income,,,
+march_a,2,1,,2026-03-02,operation,10:00,,-125050,RUB,Супермаркеты,PRODUKTY 24 MOSKVA,,expense,Продукты 24,Продукты,Москва
+march_a,3,1,,2026-03-03,operation,13:10,,-48000,RUB,Рестораны и кафе,KOFE DOMA MOSKVA,,expense,Кофе Дома,Кафе и рестораны,Москва
+march_a,4,1,,2026-03-04,operation,12:00,,-300000,RUB,Перевод СБП,Перевод на свой кошелёк,,transfer,,,
+march_a,5,1,,2026-03-05,operation,12:00,,-300000,RUB,Перевод СБП,Перевод на свой кошелёк,,transfer,,,
+march_a,6,1,,2026-03-06,operation,18:00,,-700000,RUB,Перевод на карту,Перевод на свою карту,,transfer,,,
+march_a,7,1,,2026-03-06,operation,18:04,,700000,RUB,Отмена перевода,Отмена перевода,,transfer,,,
+march_a,8,2,,2026-03-07,operation,,,-250000,RUB,Перевод СБП,Капремонт дома,,unknown,Капремонт,Жильё и ЖКХ,
+march_a,9,2,,2026-03-08,operation,19:00,,-90000,RUB,,Оплата OZON.RU,,expense,OZON.RU,Маркетплейсы и техника,
+march_a,10,2,,2026-03-10,operation,11:00,,-150000,RUB,Перевод СБП,Перевод получателю,,expense,,,
+march_a,11,2,,2026-03-12,operation,12:30,,40000,RUB,Прочие операции,Возврат PRODUKTY 24,,refund,Продукты 24,Продукты,Москва
+march_a,12,2,,2026-03-28,operation,,,-250000,RUB,Перевод СБП,Капремонт дома,,unknown,Капремонт,Жильё и ЖКХ,
+march_a,13,2,,2026-03-29,operation,08:00,,-15000,RUB,Прочие операции,Плата за уведомления,,fee,Демо Банк,Комиссии и проценты,
+march_b,1,1,,2026-03-04,operation,12:01,,300000,RUB,Пополнение,Со своего счёта,,transfer,,,
+march_b,2,1,,2026-03-05,operation,12:02,,300000,RUB,Пополнение,Со своего счёта,,transfer,,,
+march_b,3,1,,2026-03-09,operation,15:00,,-60000,RUB,Оплата,Ozon,,expense,Ozon,маркетплейсы и техника,
+march_b,4,1,,2026-03-11,operation,21:00,,-35000,RUB,Оплата,Поездка,,expense,Демо Такси,Поездки по городу,Сочи

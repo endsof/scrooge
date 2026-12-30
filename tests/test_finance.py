@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import db, ledger
-from app.contract import parse, reconcile
+from app.contract import CATEGORIES, parse, reconcile
 from app.importer import Upload, process, rollback
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
@@ -246,7 +246,7 @@ class Finance(unittest.TestCase):
     def test_reverse_and_text(self):
         u = upload()
         u.transactions = "\ufeff" + u.transactions.replace("Кафе, зал 1", '=1+1, <i>""зал""</i>')
-        doc, rows = parse(u.transactions, u.statements)[0]
+        doc, rows = parse(u.transactions, u.statements)[1][0]
         self.assertEqual(
             reconcile(
                 doc,
@@ -306,3 +306,210 @@ class Finance(unittest.TestCase):
         with db.session(True) as c:
             rollback(c, 1)
         self.assertFalse(self.report()["rows"])
+
+    def rule(self, key, save=True, **fields):
+        change = ledger.Rule(merchant_key=key, **fields)
+        with db.session(True) as c:
+            result = ledger.plan(c, change)
+            if save:
+                ledger.save_rule(c, change.model_copy(update={"token": result["token"]}))
+        return result
+
+    def suggestions(self):
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace("Кофе Дома", '"Кофе\n Дома"')
+        p = self.preview(u)
+        self.assertEqual([r["status"] for r in p["documents"]], ["verified"] * 2)
+        self.assertEqual(p["documents"][1]["warnings"], ["Новые категории — Поездки по городу"])
+        self.commit(u)
+
+    def by_row(self):
+        return {(r["account"], r["sources"][0]["row"]["row_no"]): r for r in self.report()["rows"]}
+
+    def test_suggestions(self):
+        self.suggestions()
+        self.check_expected("suggestions")
+        rows = self.by_row()
+        self.assertEqual(rows["demo_main", 2]["origin"], ledger.HINT)
+        self.assertEqual(rows["demo_wallet", 3]["origin"], ledger.BANK)
+        self.assertEqual(rows["demo_wallet", 3]["category"], "Маркетплейсы и техника")
+        self.assertEqual(rows["demo_wallet", 4]["city"], "Сочи")
+        # Банк назвал операцию переводом, подсказка считает её покупкой. Решает владелец.
+        self.assertEqual(rows["demo_main", 10]["status"], "unresolved")
+        self.assertEqual(rows["demo_main", 10]["net"], 0)
+        self.assertEqual(rows["demo_main", 3]["merchant"], "Кофе Дома")
+        # Повтор той же выписки с другими подсказками ничего не добавляет.
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace("Кофе Дома", "Кофейня")
+        self.assertEqual(self.load(u)["new_transactions"], 0)
+        self.assertEqual(len(self.report()["batches"]), 1)
+
+    def test_classification(self):
+        def kind(raw, hint, amount=-100, description="x"):
+            row = dict(raw_type=raw, hint=hint, amount_minor=amount, description=description)
+            return ledger.classify(row)
+
+        for raw in ("Супермаркеты", "", "Оплата товаров и услуг", "Оплата по СБП", "Прочее"):
+            self.assertEqual(kind(raw, "expense"), ("expense", ledger.HINT), raw)
+            self.assertEqual(kind(raw, "expense", 100)[0], "unknown", raw)
+            self.assertEqual(kind(raw, "unknown")[0], "unknown", raw)
+        self.assertEqual(kind("Оплата", "expense"), ("expense", ledger.BANK))
+        self.assertEqual(kind("Оплата", "transfer")[0], "unknown")
+        self.assertEqual(kind("Перевод СБП", "transfer"), ("transfer", ledger.BANK))
+        self.assertEqual(kind("Перевод СБП", "expense")[0], "unknown")
+        self.assertEqual(kind("Перевод СБП", "loan_payment")[0], "unknown")
+        self.assertEqual(kind("Перевод на вклад", "savings"), ("savings", ledger.HINT))
+        self.assertEqual(kind("Выдача наличных", "expense")[0], "cash")
+        self.assertEqual(kind("Прочее", "refund", 100), ("refund", ledger.HINT))
+
+    def test_versions(self):
+        for name, version in (("month", "1.1"), ("suggestions", "1.0")):
+            u = upload(name)
+            manifest = json.loads(u.statements)
+            manifest["schema_version"] = version
+            u.statements = json.dumps(manifest)
+            with self.assertRaisesRegex(ValueError, "заголовок CSV"):
+                self.preview(u)
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace(",Продукты 24,Продукты,Москва", ",,,Москва", 1)
+        warnings = self.preview(u)["documents"][0]["warnings"]
+        self.assertEqual(
+            warnings,
+            [
+                "Нет продавца у 2 из 5 покупок и возвратов",
+                "Нет категории у 2 из 5 покупок и возвратов",
+            ],
+        )
+        prompt = (ROOT.parent / "prompts" / "PDF_TO_CSV.md").read_text(encoding="utf8")
+        self.assertIn((ROOT / "suggestions/transactions.csv").read_text().split("\n")[0], prompt)
+        for category in CATEGORIES:
+            self.assertIn(category, prompt)
+        # База помнит версию формата каждой партии.
+        self.load(upload())
+        self.load(upload("suggestions"))
+        with db.session() as c:
+            versions = [r[0] for r in c.execute("SELECT schema_version FROM batches ORDER BY id")]
+        self.assertEqual(versions, ["1.0", "1.1"])
+
+    def test_clear_pairs(self):
+        self.suggestions()
+        rows = {r["id"]: r for r in self.report()["rows"]}
+        found = self.report()["clear_pairs"]
+        self.assertEqual([(p["gap"], p["sure"]) for p in found], [(1, True), (2, True), (4, True)])
+        couples = [[p["a"], p["b"]] for p in found]
+        # Одинаковая сумма в соседние дни не путает пары, отмена связана в пределах счёта.
+        self.assertEqual(rows[couples[2][0]]["account"], rows[couples[2][1]]["account"])
+        with db.session(True) as c:
+            for wrong in ([], couples + couples[:1], [[couples[0][0], couples[2][1]]]):
+                self.assertRaises(ValueError, ledger.pair_all, c, wrong)
+            ledger.pair_all(c, couples)
+        self.check_expected("suggestions_after_pairs")
+        self.assertEqual(self.report()["clear_pairs"], [])
+        with db.session(True) as c:
+            ledger.unpair(c, couples[2][0])
+        self.assertEqual(len(self.report()["clear_pairs"]), 1)
+
+    def test_doubtful_pairs(self):
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace(
+            "2026-03-04,operation,12:01", "2026-03-04,operation,"
+        )
+        u.transactions = u.transactions.replace("operation,18:04", "operation,21:04")
+        self.load(u)
+        found = self.report()["clear_pairs"]
+        self.assertEqual([p["sure"] for p in found], [True, False, False])
+        self.assertEqual({p["gap"] for p in found if not p["sure"]}, {None, 184})
+        # Два равных перевода почти в одно время неразличимы. Общего подтверждения нет.
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace(
+            "2026-03-05,operation,12:02", "2026-03-04,operation,12:02"
+        )
+        with db.session(True) as c:
+            rollback(c, 1)
+        self.load(u)
+        self.assertEqual([p["gap"] for p in self.report()["clear_pairs"]], [4])
+
+    def test_rules(self):
+        self.suggestions()
+        with db.session(True) as c:
+            ledger.pair_all(c, [[p["a"], p["b"]] for p in ledger.clear_pairs(ledger.entries(c))])
+        plan = self.rule("Капремонт", save=False, kind="expense")
+        self.assertEqual((len(plan["changes"]), plan["delta"]), (2, 500000))
+        self.check_expected("suggestions_after_pairs")
+        self.rule("Капремонт", kind="expense")
+        self.check_expected("suggestions_after_rule")
+        self.assertEqual(self.report()["categories"]["Жильё и ЖКХ"], 500000)
+        # Возврат не становится покупкой, а категория действует на обе стороны.
+        plan = self.rule("продукты 24", kind="expense", category="Дом и ремонт")
+        self.assertEqual(plan["delta"], 0)
+        self.assertEqual(self.report()["categories"]["Дом и ремонт"], 85050)
+        # Назначение нельзя распространить на безымянные переводы.
+        plan = self.rule("Перевод получателю", save=False, kind="expense")
+        self.assertEqual((plan["changes"], plan["delta"]), ([], 0))
+        self.assertRaises(ValueError, self.rule, "Ozon")
+        self.assertRaises(ValueError, self.rule, "Ozon", kind="unknown")
+        with db.session(True) as c, self.assertRaisesRegex(ValueError, "изменились"):
+            ledger.save_rule(c, ledger.Rule(merchant_key="Ozon", category="Другое"))
+
+    def test_rename_chain(self):
+        self.suggestions()
+        self.rule("ozon.ru", merchant="Ozon", category="Другое")
+        rows = self.by_row()
+        self.assertEqual(
+            rows["demo_main", 9]["merchant_key"], rows["demo_wallet", 3]["merchant_key"]
+        )
+        self.assertEqual(rows["demo_main", 9]["category"], "Другое")
+        # Правило для итогового имени действует на все объединённые названия.
+        self.assertEqual(len(self.rule("ozon", category="Подарки")["changes"]), 2)
+        self.assertEqual(self.by_row()["demo_main", 9]["category"], "Подарки")
+        self.assertRaisesRegex(
+            ValueError, "объединены", self.rule, "ozon", merchant="OZON.RU", category="Подарки"
+        )
+        self.rule("ozon", merchant="Озон")
+        self.assertEqual(self.by_row()["demo_main", 9]["merchant"], "Озон")
+        self.assertEqual(self.by_row()["demo_main", 9]["category"], "Другое")
+        self.rule("ozon", remove=True)
+        self.rule("ozon.ru", remove=True)
+        self.assertEqual(self.report()["rules"], [])
+        self.assertEqual(self.by_row()["demo_main", 9]["merchant"], "OZON.RU")
+        with db.session() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM rules").fetchone()[0], 3)
+
+    def test_rules_and_decisions(self):
+        self.suggestions()
+        rows = self.by_row()
+        own, other = rows["demo_main", 8]["id"], rows["demo_main", 12]["id"]
+        self.spend(own)
+        # Решение по одной операции не распространяется на похожую.
+        self.assertEqual(self.by_row()["demo_main", 12]["status"], "unresolved")
+        plan = self.rule("Капремонт", kind="expense", category="Дом и ремонт")
+        self.assertEqual(([c["id"] for c in plan["changes"]], plan["kept"]), ([other], 1))
+        self.assertEqual(self.by_row()["demo_main", 8]["category"], "Проживание")
+        # После отмены правки действует текущее правило, а не прежнее состояние.
+        with db.session(True) as c:
+            ledger.undo(c, own)
+        t = self.by_row()["demo_main", 8]
+        self.assertEqual((t["category"], t["origin"]), ("Дом и ремонт", ledger.RULE))
+        # Правило переживает откат и повторный импорт.
+        with db.session(True) as c:
+            self.assertRaises(ValueError, rollback, c, 1)
+        self.load(upload())
+        with db.session(True) as c:
+            rollback(c, 2)
+        self.assertEqual(len(self.report()["rules"]), 1)
+
+    def test_upgrade_from_first_version(self):
+        old = self.root / "old.db"
+        with (
+            patch.dict(os.environ, FIN_DB=str(old)),
+            patch.object(db, "MIGRATIONS", db.MIGRATIONS[:1]),
+        ):
+            db.migrate()
+            with db.session() as c:
+                self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 1)
+        db.backup(old, self.root / "copy.db")
+        with patch.dict(os.environ, FIN_DB=str(self.root / "copy.db")):
+            db.migrate()
+            ids = self.month()
+            self.spend(ids["d06"])
+            self.check_expected("after_confirm_d06_only")

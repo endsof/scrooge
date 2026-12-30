@@ -20,7 +20,7 @@ export const statuses: Record<string, string> = {
   unverified: 'Не проверено',
   unresolved: 'Уточнить',
   confirmed: 'Подтверждено',
-  proposed: 'По признакам банка',
+  proposed: 'Автоматически',
 }
 export type Raw = {
   statement_id: string
@@ -36,6 +36,17 @@ export type Raw = {
   amount_minor: string
   balance_after_minor: string | null
   date_basis: string
+  merchant?: string
+  category?: string
+  city?: string
+}
+export type Rule = {
+  id: number
+  merchant_key: string
+  merchant: string
+  category: string
+  kind: string
+  created: string
 }
 type Source = { row: Raw; label: string; batch: number; check: string; reason: string }
 export type Entry = {
@@ -50,6 +61,12 @@ export type Entry = {
   description: string
   status: string
   category: string
+  category_from: string
+  merchant: string
+  merchant_key: string
+  rule_keys: string[]
+  named: boolean
+  city: string
   origin: string
   pair: number | null
   once: boolean
@@ -100,11 +117,15 @@ export type Report = {
     | 'credits'
     | 'debits'
     | 'gross_purchases'
+    | 'by_hint'
     | 'unresolved_outgoing',
     string | null
   > & { purchases: number }
   categories: Record<string, string>
   daily: Record<string, string>
+  clear_pairs: { a: number; b: number; gap: number | null; sure: boolean }[]
+  rules: Rule[]
+  known_categories: string[]
   batches: { id: number; created: string; rolled_back: string | null; documents: Doc[]; reason: string }[]
 }
 
@@ -135,10 +156,26 @@ export const category = (t: Entry) => t.category || 'Без категории'
 export const included = (t: Entry) => t.net !== '0'
 export function explanation(t: Entry) {
   if (t.excluded) return 'Исключено фильтром сравнения'
-  if (t.pair) return 'Свой перевод · не входит в расходы'
+  if (t.pair) return 'Подтверждённая пара · не входит в расходы'
   if (t.kind === 'refund') return 'Уменьшает расходы по дате возврата. Покупка может быть вне периода'
   if (included(t)) return kinds[t.kind] + ' · входит в расходы'
   return (t.status === 'unresolved' ? 'Назначение не подтверждено' : kinds[t.kind]) + ' · не входит в расходы'
+}
+// Текст для ручной вставки в промпт. Приложение никуда его не отправляет.
+export function directory(data: Report) {
+  const accounts = new Map(data.rows.map((t) => [t.account, t.bank]))
+  const merchants = new Map<string, string>()
+  for (const t of data.rows)
+    if (t.named && (included(t) || t.kind === 'loan_payment')) merchants.set(t.merchant, t.category)
+  const lines = (items: string[]) => items.sort((a, b) => a.localeCompare(b, 'ru')).join('\n')
+  return [
+    'Счета',
+    lines([...accounts].map(([id, bank]) => id + ' — ' + bank)),
+    'Продавцы и категории',
+    lines([...merchants].map(([name, cat]) => name + (cat ? ' — ' + cat : ''))),
+    'Категории',
+    data.known_categories.join(', '),
+  ].join('\n')
 }
 export function csv(rows: Entry[]) {
   const quote = (s: string) =>
@@ -147,15 +184,19 @@ export function csv(rows: Entry[]) {
     [
       quote(t.date),
       quote(t.account),
+      quote(t.merchant),
       quote(t.description),
       t.amount,
       quote(kinds[t.kind]),
       quote(category(t)),
+      quote(t.city),
       quote(explanation(t)),
       quote(t.sources.map((s) => s.label + ' №' + s.row.row_no).join(', ')),
     ].join(';'),
   )
-  return '\ufeffДата;Счёт;Описание;Копейки;Тип;Категория;Учёт;Источники\r\n' + data.join('\r\n')
+  return (
+    '\ufeffДата;Счёт;Продавец;Описание;Копейки;Тип;Категория;Город;Учёт;Источники\r\n' + data.join('\r\n')
+  )
 }
 export function download(rows: Entry[]) {
   const url = URL.createObjectURL(new Blob([csv(rows)], { type: 'text/csv;charset=utf-8' }))

@@ -82,7 +82,8 @@ small {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   max-width: 100%;
@@ -161,7 +162,8 @@ label {
   margin: 6px 0;
 }
 input,
-select {
+select,
+textarea {
   display: block;
   width: 100%;
   color: #172e31;

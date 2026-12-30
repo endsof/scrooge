@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.1",
+  "statements": [
+    {
+      "statement_id": "march_a",
+      "source_label": "march_a.pdf",
+      "account_id": "demo_main",
+      "bank": "Демо Банк",
+      "account_type": "debit",
+      "currency": "RUB",
+      "period_start": "2026-03-01",
+      "period_end": "2026-03-31",
+      "period_basis": "operation",
+      "pages": 2,
+      "exported_rows": 13,
+      "printed_count": 13,
+      "credits_minor": 5740000,
+      "debits_minor": 2228050,
+      "opening_minor": 1000000,
+      "closing_minor": 4511950,
+      "balance_basis": "ledger",
+      "issues": []
+    },
+    {
+      "statement_id": "march_b",
+      "source_label": "march_b.pdf",
+      "account_id": "demo_wallet",
+      "bank": "Демо Банк",
+      "account_type": "wallet",
+      "currency": "RUB",
+      "period_start": "2026-03-01",
+      "period_end": "2026-03-31",
+      "period_basis": "operation",
+      "pages": 1,
+      "exported_rows": 4,
+      "printed_count": 4,
+      "credits_minor": 600000,
+      "debits_minor": 95000,
+      "opening_minor": 0,
+      "closing_minor": 505000,
+      "balance_basis": "ledger",
+      "issues": []
+    }
+  ]
+}

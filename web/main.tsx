@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Import } from './Import'
+import { Merchants, RuleForm, target } from './Merchants'
+import { Pairs } from './Pairs'
 import {
   abs,
   api,
@@ -105,6 +107,16 @@ function Overview({ data, show }: { data: Report; show: Show }) {
           >
             Неясные списания · {money(m.unresolved_outgoing)} ↗
           </button>
+          <button
+            onClick={() =>
+              show({
+                title: 'Расходы по подсказке импорта',
+                test: (t) => t.origin === 'Подсказка импорта' && included(t),
+              })
+            }
+          >
+            По подсказке импорта · {money(m.by_hint)} ↗
+          </button>
         </div>
       </section>
     </>
@@ -113,15 +125,18 @@ function Overview({ data, show }: { data: Report; show: Show }) {
 
 function Detail({
   t,
-  rows,
+  data,
   open,
   save,
+  reload,
 }: {
   t: Entry
-  rows: Entry[]
+  data: Report
   open: (id: number | null) => void
   save: (path: string, body?: unknown) => Promise<void>
+  reload: () => Promise<void>
 }) {
+  const rows = data.rows
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     ref.current?.showModal()
@@ -148,15 +163,20 @@ function Detail({
         <b>Операция № {t.id}</b>
         <button onClick={() => open(null)}>Закрыть ×</button>
       </div>
-      <h2>{t.description}</h2>
+      <h2>{t.merchant}</h2>
+      {t.merchant !== t.description && <p>{t.description}</p>}
       <strong>{money(t.amount)}</strong>
       <p>
         {date(t.date)} {t.time} · {t.bank} · {t.account}
+        {t.city && ' · ' + t.city}
       </p>
       <div className="notice">
         {explanation(t)}
         <br />
-        {t.origin} · {statuses[t.status]} · {category(t)}
+        {t.origin} · {statuses[t.status]}
+        <br />
+        {category(t)}
+        {t.category_from && ' · ' + t.category_from}
       </div>
       {t.events.length > 0 && <p>События · {t.events.join(', ')}</p>}
       {t.sources.map(({ row: r, label, batch, check, reason }) => (
@@ -173,6 +193,8 @@ function Detail({
             {r.date_basis === 'booking' ? 'Проводка' : 'Операция'} {date(r.date)} {r.time} ·{' '}
             {money(r.amount_minor)}
             {r.posted_date && ' · проведено ' + date(r.posted_date)}
+            {(r.merchant || r.category) &&
+              ' · подсказка ' + [r.merchant, r.category].filter(Boolean).join(', ')}
           </small>
         </article>
       ))}
@@ -181,8 +203,14 @@ function Detail({
           const other = rows.find((o) => o.id === id)!
           return (
             <article key={id}>
-              <b>{t.pair ? 'Своя пара' : 'Возможный свой перевод'}</b>
-              <p>Разные счета, встречные суммы. Проверьте владельца и назначение.</p>
+              <b>
+                {other.account === t.account
+                  ? 'Отмена перевода'
+                  : t.pair
+                    ? 'Своя пара'
+                    : 'Возможный свой перевод'}
+              </b>
+              <p>Встречные суммы. Проверьте владельца и назначение.</p>
               <button onClick={() => open(id)}>
                 № {id} · {other.account} · {date(other.date)} {other.time} · {other.description} ·{' '}
                 {money(other.amount)} ↗
@@ -215,11 +243,6 @@ function Detail({
                 Категория
                 <input list="known" maxLength={100} value={cat} onChange={(e) => setCat(e.target.value)} />
               </label>
-              <datalist id="known">
-                {[...new Set(rows.map((t) => t.category).filter(Boolean))].map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </datalist>
             </div>
             <label>
               Пояснение
@@ -244,6 +267,16 @@ function Detail({
         )}
       </fieldset>
       {error && <p role="alert">{error}</p>}
+      {!t.pair && (t.named || included(t)) && (
+        <RuleForm
+          item={target(t)}
+          data={data}
+          saved={async () => {
+            await reload()
+            open(null)
+          }}
+        />
+      )}
       {t.history.length > 0 && (
         <details>
           <summary>История решений</summary>
@@ -259,12 +292,13 @@ function Detail({
   )
 }
 
-const pages = ['Обзор', 'Операции', 'На разбор', 'Импорт']
+const pages = ['Обзор', 'Операции', 'Продавцы', 'На разбор', 'Импорт'] as const
+type Page = (typeof pages)[number]
 const initial = { start: '', end: '', account: '', without_once: false, without_events: false }
 function App() {
   const [data, setData] = useState<Report>()
   const [filters, setFilters] = useState(initial)
-  const [page, setPage] = useState(0)
+  const [page, setPage] = useState<Page>('Обзор')
   const [selection, setSelection] = useState<Selection>()
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
@@ -289,20 +323,21 @@ function App() {
   function filter(f: Partial<typeof filters>) {
     load({ ...filters, ...f }).catch((e) => setError(e.message))
   }
-  function navigate(i: number, sel?: Selection) {
+  function navigate(next: Page, sel?: Selection) {
+    const review = next === 'На разбор'
     setSelection(sel)
-    setPage(i)
+    setPage(next)
     setKind('')
     setQuery('')
-    setStatus(i === 2 ? 'unresolved' : '')
-    setSort(i === 2 ? 'amount' : 'date')
+    setStatus(review ? 'unresolved' : '')
+    setSort(review ? 'amount' : 'date')
     setNotice(false)
     window.scrollTo(0, 0)
   }
   if (!data) return <main>{error || 'Загружаем данные…'}</main>
   const accounts = Object.keys(data.coverage)
   const empty = !accounts.length
-  const current = empty ? 3 : page
+  const current = empty ? 'Импорт' : page
   const active = accounts.filter((a) => !filters.account || filters.account === a)
   const filtered = data.rows.filter((t) => t.selected && !t.excluded)
   const pending = filtered.filter((t) => t.status === 'unresolved').length
@@ -311,7 +346,7 @@ function App() {
       (!selection || selection.test(t)) &&
       (!kind || kind === t.kind) &&
       (!status || status === t.status) &&
-      [t.description, category(t), t.account, t.bank, ...t.events]
+      [t.merchant, t.description, t.city, category(t), t.account, t.bank, ...t.events]
         .join(' ')
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
@@ -335,38 +370,43 @@ function App() {
             <span>₽</span> Мои расходы
           </h1>
           <nav>
-            {pages.map((p, i) => (
+            {pages.map((p) => (
               <button
                 key={p}
-                disabled={empty && i !== 3}
-                aria-current={current === i ? 'page' : undefined}
-                onClick={() => navigate(i)}
+                disabled={empty && p !== 'Импорт'}
+                aria-current={current === p ? 'page' : undefined}
+                onClick={() => navigate(p)}
               >
                 {p}
-                {i === 2 && !!pending && ' · ' + pending}
+                {p === 'На разбор' && !!pending && ' · ' + pending}
               </button>
             ))}
           </nav>
-          {current !== 3 && <button onClick={() => download(rows)}>Экспорт CSV ↓</button>}
+          {current !== 'Импорт' && <button onClick={() => download(rows)}>Экспорт CSV ↓</button>}
         </div>
       </header>
       <main>
+        <datalist id="known">
+          {data.known_categories.map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </datalist>
         {error && <p role="alert">{error}</p>}
         {notice && (
           <div className="notice spread">
-            Партия сохранена<button onClick={() => navigate(2)}>На разбор · {pending} →</button>
+            Партия сохранена<button onClick={() => navigate('На разбор')}>На разбор · {pending} →</button>
           </div>
         )}
         <div className="spread">
-          <h2 className="title">{selection?.title || pages[current]}</h2>
-          {selection && <button onClick={() => navigate(0)}>← К обзору</button>}
+          <h2 className="title">{selection?.title || current}</h2>
+          {selection && <button onClick={() => navigate('Обзор')}>← К обзору</button>}
         </div>
-        {current === 3 ? (
+        {current === 'Импорт' ? (
           <Import
             data={data}
             reload={async (done) => {
               await load(initial)
-              navigate(done ? 0 : 3)
+              navigate(done ? 'Обзор' : 'Импорт')
               setNotice(done)
             }}
           />
@@ -445,15 +485,16 @@ function App() {
                 ))}
               </details>
             </section>
-            {current === 0 ? (
+            {current === 'Обзор' ? (
               <>
                 <details className="help">
                   <summary>Как считали</summary>
                   <p>
                     Покупки, комиссии и проценты за вычетом возвратов на дату зачисления. Переводы и неясные
-                    платежи не включены. В день — делим на все дни периода. Медиана — середина упорядоченных
-                    покупок, при чётном количестве среднее двух центральных. Карточки округлены до рубля.
-                    Выберите показатель, чтобы открыть строки.
+                    платежи не включены. Если банк не назвал тип операции, действует подсказка импорта, её
+                    вклад показан отдельно. В день — делим на все дни периода. Медиана — середина
+                    упорядоченных покупок, при чётном количестве среднее двух центральных. Карточки округлены
+                    до рубля. Выберите показатель, чтобы открыть строки.
                   </p>
                 </details>
                 {active.every((a) => data.covered[a] === 0) && !filtered.length ? (
@@ -462,88 +503,107 @@ function App() {
                     <p>Для расчёта расходов измените период или загрузите выписку.</p>
                   </section>
                 ) : (
-                  <Overview data={data} show={(item) => navigate(1, item)} />
+                  <Overview data={data} show={(item) => navigate('Операции', item)} />
                 )}
               </>
+            ) : current === 'Продавцы' ? (
+              <Merchants
+                data={data}
+                rows={filtered}
+                show={(title, test) => navigate('Операции', { title, test })}
+                reload={() => load()}
+              />
             ) : (
-              <section>
-                <div className="line">
-                  <label>
-                    Поиск
-                    <input
-                      placeholder="Описание, категория…"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Тип
-                    <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                      <option value="">Все типы</option>
-                      {Object.entries(kinds).map(([k, v]) => (
-                        <option value={k} key={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Статус
-                    <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                      <option value="">Все</option>
-                      {['unresolved', 'confirmed', 'proposed'].map((s) => (
-                        <option key={s} value={s}>
-                          {statuses[s]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Сначала
-                    <select value={sort} onChange={(e) => setSort(e.target.value)}>
-                      <option value="date">Новые</option>
-                      <option value="amount">Крупные</option>
-                    </select>
-                  </label>
-                </div>
-                {(selection?.metric === 'per_day' || selection?.metric === 'median_purchase') && (
-                  <p>
-                    {selection.title} за период · {money(data.metrics[selection.metric])}
-                  </p>
+              <>
+                {current === 'На разбор' && (
+                  <Pairs
+                    key={data.clear_pairs.map((p) => p.a).join() + data.period.join() + filters.account}
+                    data={data}
+                    rows={filtered}
+                    open={open}
+                    reload={() => load()}
+                  />
                 )}
-                <p>
-                  Операций · {rows.length} · Вклад в расходы{' '}
-                  {money(String(rows.reduce((sum, t) => sum + BigInt(t.net), 0n)))}
-                </p>
-                {rows.map((t) => (
-                  <button key={t.id} className="row" onClick={() => open(t.id)}>
-                    <span>
-                      {date(t.date)}
-                      <small>
-                        {t.bank} · {t.account}
-                      </small>
-                    </span>
-                    <span>
-                      <b>{t.description}</b>
-                      <small>
-                        {category(t)} {t.once && '· разовая'}
-                      </small>
-                    </span>
-                    <span>
-                      {kinds[t.kind]}
-                      <small>
-                        {explanation(t)}
-                        {t.candidates.length > 0 && ' · есть встречный перевод'}
-                      </small>
-                    </span>
-                    <b className={BigInt(t.amount) > 0n ? 'positive' : ''}>
-                      {BigInt(t.amount) > 0n && '+'}
-                      {money(t.amount)} ↗
-                    </b>
-                  </button>
-                ))}
-                {!rows.length && <p>В этой выборке операций нет.</p>}
-              </section>
+                <section>
+                  <div className="line">
+                    <label>
+                      Поиск
+                      <input
+                        placeholder="Описание, категория…"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Тип
+                      <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                        <option value="">Все типы</option>
+                        {Object.entries(kinds).map(([k, v]) => (
+                          <option value={k} key={k}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Статус
+                      <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                        <option value="">Все</option>
+                        {['unresolved', 'confirmed', 'proposed'].map((s) => (
+                          <option key={s} value={s}>
+                            {statuses[s]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Сначала
+                      <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                        <option value="date">Новые</option>
+                        <option value="amount">Крупные</option>
+                      </select>
+                    </label>
+                  </div>
+                  {(selection?.metric === 'per_day' || selection?.metric === 'median_purchase') && (
+                    <p>
+                      {selection.title} за период · {money(data.metrics[selection.metric])}
+                    </p>
+                  )}
+                  <p>
+                    Операций · {rows.length} · Вклад в расходы{' '}
+                    {money(String(rows.reduce((sum, t) => sum + BigInt(t.net), 0n)))}
+                  </p>
+                  {rows.map((t) => (
+                    <button key={t.id} className="row" onClick={() => open(t.id)}>
+                      <span>
+                        {date(t.date)}
+                        <small>
+                          {t.bank} · {t.account}
+                        </small>
+                      </span>
+                      <span>
+                        <b>{t.merchant}</b>
+                        <small>
+                          {t.merchant !== t.description && t.description + ' · '}
+                          {category(t)} {t.once && '· разовая'}
+                        </small>
+                      </span>
+                      <span>
+                        {kinds[t.kind]}
+                        <small>
+                          {explanation(t)}
+                          {t.candidates.length > 0 && ' · есть встречный перевод'}
+                        </small>
+                      </span>
+                      <b className={BigInt(t.amount) > 0n ? 'positive' : ''}>
+                        {BigInt(t.amount) > 0n && '+'}
+                        {money(t.amount)} ↗
+                      </b>
+                    </button>
+                  ))}
+                  {!rows.length && <p>В этой выборке операций нет.</p>}
+                </section>
+              </>
             )}
           </>
         )}
@@ -551,8 +611,9 @@ function App() {
           <Detail
             key={id}
             t={detail}
-            rows={data.rows}
+            data={data}
             open={open}
+            reload={() => load()}
             save={async (path, body) => {
               await api(path, body)
               await load()

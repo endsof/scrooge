@@ -47,7 +47,8 @@ def backup(source, target):
         if (
             dst.execute("pragma integrity_check").fetchall() != [("ok",)]
             or dst.execute("pragma foreign_key_check").fetchall()
-            or dst.execute("pragma user_version").fetchone()[0] != len(MIGRATIONS)
+            # Копию прежней версии обновит migrate() при первом запуске.
+            or not 1 <= dst.execute("pragma user_version").fetchone()[0] <= len(MIGRATIONS)
         ):
             raise ValueError("Копия не прошла проверку")
         dst.execute("SELECT id FROM batches LIMIT 1")

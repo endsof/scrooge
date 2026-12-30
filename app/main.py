@@ -1,12 +1,15 @@
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import db, importer, ledger
+from .contract import Model, Positive
 
 
 @asynccontextmanager
@@ -66,6 +69,7 @@ def wire(data):
                     "median_purchase",
                     "salary",
                     "loan_payments",
+                    "by_hint",
                     "unresolved_outgoing",
                 }
             ):
@@ -104,6 +108,28 @@ def edit(change: ledger.Edit):
 def pair(tx: int, other: int):
     with db.session(True) as conn:
         ledger.pair(conn, tx, other)
+
+
+class Pairs(Model):
+    pairs: list[Annotated[list[Positive], Field(min_length=2, max_length=2)]]
+
+
+@app.post("/api/pairs")
+def pairs(body: Pairs):
+    with db.session(True) as conn:
+        ledger.pair_all(conn, body.pairs)
+
+
+@app.post("/api/rule/preview")
+def rule_preview(rule: ledger.Rule):
+    with db.session() as conn:
+        return wire(ledger.plan(conn, rule))
+
+
+@app.post("/api/rule/save")
+def rule_save(rule: ledger.Rule):
+    with db.session(True) as conn:
+        ledger.save_rule(conn, rule)
 
 
 @app.post("/api/{action}/{number}")

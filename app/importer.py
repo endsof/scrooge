@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from pydantic import BaseModel, Field
 
-from .contract import parse, reconcile
+from .contract import CATEGORIES, SUGGESTED, parse, reconcile, tidy
 
 
 class Upload(BaseModel):
@@ -92,8 +92,32 @@ class Index:
         return answer
 
 
+def known_categories(db):
+    return set(CATEGORIES) | {
+        tidy(r[0])
+        for r in db.execute(
+            """SELECT category FROM rules WHERE cancelled IS NULL
+            UNION SELECT json_extract(value,'$.category') FROM decisions
+            UNION SELECT json_extract(original,'$.category') FROM active"""
+        )
+        if r[0]
+    }
+
+
+def suggestion_warnings(rows, known):
+    spending = [r for r in rows if r.hint in ("expense", "refund")]
+    for field, title in (("merchant", "продавца"), ("category", "категории")):
+        missing = sum(not getattr(r, field).strip() for r in spending)
+        if missing:
+            yield f"Нет {title} у {missing} из {len(spending)} покупок и возвратов"
+    new = sorted({tidy(r.category) for r in rows if r.category.strip()} - known)
+    if new:
+        yield "Новые категории — " + ", ".join(new)
+
+
 def process(db, upload, confirm=False):
-    docs = parse(upload.transactions, upload.statements)
+    version, docs = parse(upload.transactions, upload.statements)
+    known = known_categories(db)
     index = Index(db)
     accounts = {
         a["id"]: (a["bank"], a["kind"], a["currency"]) for a in db.execute("SELECT * FROM accounts")
@@ -114,10 +138,13 @@ def process(db, upload, confirm=False):
         meta = (s.bank, s.account_type, s.currency)
         if accounts.setdefault(s.account_id, meta) != meta:
             report["errors"].append("Банк или тип счёта не совпадает с прежними данными")
+        if version != "1.0":
+            report["warnings"] += suggestion_warnings(rows, known)
         section = digest(
             [
                 s.model_dump(exclude={"statement_id", "source_label"}),
-                [r.model_dump(exclude={"statement_id"}) for r in rows],
+                # Другая формулировка подсказок не делает ту же выписку новой.
+                [r.model_dump(exclude={"statement_id"} | SUGGESTED) for r in rows],
             ]
         )
         if section in sections:
@@ -188,8 +215,8 @@ def process(db, upload, confirm=False):
         return result
     batch = db.execute(
         """INSERT INTO batches(fingerprint,schema_version,parser,reason,choices)
-        VALUES(?,'1.0','1',?,?)""",
-        (fingerprint, upload.reason, json.dumps(upload.choices)),
+        VALUES(?,?,'2',?,?)""",
+        (fingerprint, version, upload.reason, json.dumps(upload.choices)),
     ).lastrowid
     created = {}
     for s, section, report, bindings in pending:

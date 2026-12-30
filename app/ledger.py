@@ -1,11 +1,13 @@
+import hashlib
 import json
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import Field
 
-from .contract import Date, Hint, Model, Positive
+from .contract import CATEGORIES, Date, Hint, Model, Positive, Suggestion, tidy
 
 SPENDING = {"expense", "fee", "interest", "refund"}
 OUT = {"expense", "fee", "interest", "loan_payment"}
@@ -25,32 +27,99 @@ TYPES = {
 }
 
 
-def classify(r):
-    raw = r["raw_type"].strip().casefold()
-    hint = r["hint"]
+BANK = "Банковские поля"
+HINT = "Подсказка импорта"
+RULE = "Правило владельца"
+OWNER = "Владелец"
+# Минут между сторонами перевода, при которых пара считается вероятной.
+PAIR_MINUTES = 10
+
+
+def fits(kind, amount):
+    return not (kind in OUT and amount > 0 or kind in IN and amount < 0)
+
+
+def bank_kind(raw, description, hint):
+    """Тип по словам банка. Пусто, если банк назвал категорию, прочее или ничего."""
     for kind, names in TYPES.items():
-        salary = (
-            kind == "income"
-            and raw == "зачисление"
-            and r["description"].strip().casefold() == "зарплата"
-        )
-        if (raw in names or salary) and hint in ("", "unknown", kind):
-            if (kind in OUT and r["amount_minor"] > 0) or (kind in IN and r["amount_minor"] < 0):
-                return "unknown"
+        if raw in names:
             return kind
-    if raw in ("сбп", "перевод", "пополнение кредитки") and hint in (
-        "",
-        "unknown",
-        "transfer",
-        "card_payment",
-    ):
-        return "card_payment" if hint == "card_payment" else "transfer"
-    if raw in ("снятие", "снятие наличных"):
+    if raw == "зачисление" and description == "зарплата":
+        return "income"
+    if "оплат" in raw or "покупк" in raw:
+        return ""
+    if "снятие" in raw or "наличн" in raw:
         return "cash"
-    return "unknown"
+    if any(word in raw for word in ("перевод", "сбп", "пополнен")):
+        return "card_payment" if hint == "card_payment" else "transfer"
+    return ""
 
 
-def entries(db):
+def classify(r):
+    """Возвращает тип и основание. Подсказка действует, только если не спорит с банком."""
+    hint = "" if r["hint"] == "unknown" else r["hint"]
+    kind = bank_kind(r["raw_type"].strip().casefold(), r["description"].strip().casefold(), hint)
+    origin = BANK
+    if not kind:
+        kind, origin = hint or "unknown", HINT if hint else BANK
+    elif kind == "transfer" and hint in ("savings", "investment"):
+        kind, origin = hint, HINT
+    elif kind != "cash" and hint and hint != kind and not {hint, kind} <= TRANSFERS:
+        kind = "unknown"
+    if not fits(kind, r["amount_minor"]):
+        kind = "unknown"
+    return kind, origin if kind != "unknown" else BANK
+
+
+def merchant_key(text):
+    words = re.sub(r"[\W_]+", " ", text.casefold().replace("ё", "е")).split()
+    return " ".join(words) or text.strip().casefold()
+
+
+def rules(db):
+    return {
+        r["merchant_key"]: dict(r)
+        for r in db.execute("SELECT * FROM rules WHERE cancelled IS NULL ORDER BY id")
+    }
+
+
+def follow(active, name):
+    """Проходит по переименованиям. Правило итогового имени важнее правила исходного."""
+    category = kind = ""
+    seen = []
+    while (key := merchant_key(name)) in active and key not in seen:
+        seen.append(key)
+        rule = active[key]
+        name = rule["merchant"] or name
+        category = rule["category"] or category
+        kind = rule["kind"] or kind
+    return name, category, kind, seen
+
+
+def gap(a, b):
+    """Минуты между операциями или None, если у одной из них нет времени."""
+    if not a["time"] or not b["time"]:
+        return None
+
+    def minutes(t):
+        day = date.fromisoformat(t["date"]).toordinal()
+        return day * 1440 + int(t["time"][:2]) * 60 + int(t["time"][3:5])
+
+    return abs(minutes(a) - minutes(b))
+
+
+def days_apart(a, b):
+    return abs((date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days)
+
+
+def cancels(t):
+    row = t["sources"][0]["row"]
+    text = (row["raw_type"] + " " + row["description"]).casefold()
+    return t["amount"] > 0 and ("отмен" in text or "возврат" in text)
+
+
+def entries(db, active=None):
+    active = rules(db) if active is None else active
     result = {}
     for item in db.execute(
         "SELECT tx,original,manifest,batch,reason,json_extract(report,'$.status') AS status FROM active ORDER BY source"
@@ -59,7 +128,6 @@ def entries(db):
         row = json.loads(item["original"])
         s = json.loads(item["manifest"])
         if tx not in result:
-            kind = classify(row)
             result[tx] = dict(
                 id=tx,
                 account=s["account_id"],
@@ -68,18 +136,26 @@ def entries(db):
                 time=row["time"],
                 amount=row["amount_minor"],
                 description=row["description"],
-                kind=kind,
+                kind="unknown",
                 category="",
+                category_from="",
+                merchant="",
+                city="",
                 once=False,
-                status="unresolved" if kind in TRANSFERS | {"cash", "unknown"} else "proposed",
-                origin="Банковские поля",
+                origin=BANK,
                 sources=[],
                 events=[],
                 pair=None,
                 candidates=[],
                 history=[],
             )
-        result[tx]["sources"].append(
+        t = result[tx]
+        if t["kind"] == "unknown":
+            t["kind"], t["origin"] = classify(row)
+        # В версии 1.0 подсказок нет, их может дать повторная выгрузка новой версии.
+        for field in ("merchant", "category", "city"):
+            t[field] = t[field] or " ".join(row.get(field, "").split())
+        t["sources"].append(
             dict(
                 row=row,
                 label=s["source_label"],
@@ -88,12 +164,32 @@ def entries(db):
                 reason=item["reason"],
             )
         )
+    for t in result.values():
+        t["category"] = tidy(t["category"])
+        t["category_from"] = HINT if t["category"] else ""
+        t["status"] = "unresolved" if t["kind"] in TRANSFERS | {"cash", "unknown"} else "proposed"
+        t["named"] = bool(t["merchant"])
+        t["merchant"], category, kind, t["rule_keys"] = follow(
+            active, t["merchant"] or t["description"]
+        )
+        t["merchant_key"] = merchant_key(t["merchant"])
+        if category:
+            t.update(category=category, category_from=RULE)
+        # Общее описание вроде «Перевод» не определяет получателя, поэтому нужен продавец.
+        if kind and t["named"] and fits(kind, t["amount"]):
+            t.update(kind=kind, origin=RULE, status="proposed")
     for change in db.execute("SELECT * FROM decisions ORDER BY id"):
         t = result.get(change["tx"])
         if t:
             value = json.loads(change["value"])
             t["history"].append(dict(at=change["created"], reason=change["reason"], value=value))
-            t.update(value)
+    for t in result.values():
+        # Отмена правки возвращает операцию под действие правил, а не замораживает их прошлый итог.
+        if t["history"] and (value := t["history"][-1]["value"])["origin"] == OWNER:
+            category = value["category"]
+            t.update(value, category=category or t["category"])
+            if category:
+                t["category_from"] = OWNER
     for item in db.execute(
         "SELECT tx,name FROM event_members JOIN events ON event=id WHERE status='included'"
     ):
@@ -103,35 +199,60 @@ def entries(db):
         a,
         b,
     ) in db.execute("""SELECT a.tx,b.tx FROM link_members a JOIN link_members b ON a.link=b.link
-        JOIN link_groups g ON a.link=g.id WHERE a.tx<>b.tx AND g.cancelled IS NULL AND g.kind='own'"""):
+        JOIN link_groups g ON a.link=g.id WHERE a.tx<>b.tx AND g.cancelled IS NULL
+        AND g.kind IN ('own','reversal')"""):
         result[a].update(pair=b, kind="transfer", status="confirmed", origin="Подтверждена пара")
     possible = defaultdict(list)
     for t in result.values():
         t["net"] = -t["amount"] if t["kind"] in SPENDING else 0
         if t["pair"] is None and (
             t["kind"] in TRANSFERS
-            or (t["kind"] == "unknown" and classify(t["sources"][0]["row"]) in TRANSFERS)
+            or (t["kind"] == "unknown" and classify(t["sources"][0]["row"])[0] in TRANSFERS)
         ):
             possible[t["amount"]].append(t)
     for group in possible.values():
         for t in group:
 
             def distance(other, t=t):
-                days = (date.fromisoformat(t["date"]) - date.fromisoformat(other["date"])).days
-
-                def minutes(x):
-                    return int(x[:2]) * 60 + int(x[3:5])
-
-                if t["time"] and other["time"]:
-                    return abs(days * 1440 + minutes(t["time"]) - minutes(other["time"]))
-                return abs(days) * 1440 + 720
+                minutes = gap(t, other)
+                return days_apart(t, other) * 1440 + 720 if minutes is None else minutes
 
             t["candidates"] = [
                 o["id"]
                 for o in sorted(possible.get(-t["amount"], []), key=distance)
-                if o["account"] != t["account"]
+                if o["account"] != t["account"] or cancels(t) or cancels(o)
             ]
     return result
+
+
+def clear_pairs(rows):
+    """Пары для общего подтверждения. Каждая сторона — единственный вариант для другой."""
+    free = {t["id"]: t for t in rows.values() if t["candidates"] and t["status"] != "confirmed"}
+    found = []
+
+    def collect(near, sure):
+        options = {
+            i: [o for o in t["candidates"] if o in free and near(t, free[o])]
+            for i, t in free.items()
+        }
+        for i, others in options.items():
+            t = free[i]
+            if t["amount"] < 0 and len(others) == 1 and options[others[0]] == [i]:
+                other = free[others[0]]
+                if sure or t["date"] == other["date"]:
+                    found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure))
+        for item in found:
+            free.pop(item["a"], None)
+            free.pop(item["b"], None)
+
+    def close(a, b):
+        minutes = gap(a, b)
+        return minutes is not None and minutes <= PAIR_MINUTES
+
+    collect(close, True)
+    # Время не указано или расходится. Такую пару владелец отмечает сам.
+    collect(lambda a, b: days_apart(a, b) <= 1, False)
+    return found
 
 
 class Edit(Model):
@@ -157,9 +278,9 @@ def edit(db, change):
     previous = {key: t[key] for key in ("kind", "category", "once", "origin", "status")}
     value = dict(
         kind=k,
-        category=change.category.strip(),
+        category=tidy(change.category),
         once=change.once,
-        origin="Владелец",
+        origin=OWNER,
         status="unresolved" if k == "unknown" else "confirmed",
     )
     db.execute(
@@ -184,20 +305,111 @@ def undo(db, tx):
     )
 
 
-def pair(db, tx, other):
+def pair_all(db, pairs):
     rows = entries(db)
-    if tx not in rows or other not in rows[tx]["candidates"]:
-        raise ValueError("Нужны два свободных встречных перевода на разных счетах")
-    link = db.execute("INSERT INTO link_groups(kind) VALUES('own')").lastrowid
-    db.executemany("INSERT INTO link_members VALUES(?,?)", [(link, tx), (link, other)])
+    used = [tx for couple in pairs for tx in couple]
+    if (
+        not pairs
+        or len(set(used)) != len(used)
+        or any(a not in rows or b not in rows[a]["candidates"] for a, b in pairs)
+    ):
+        raise ValueError("Нужны два свободных встречных перевода, каждый только в одной паре")
+    for a, b in pairs:
+        kind = "own" if rows[a]["account"] != rows[b]["account"] else "reversal"
+        link = db.execute("INSERT INTO link_groups(kind) VALUES(?)", (kind,)).lastrowid
+        db.executemany("INSERT INTO link_members VALUES(?,?)", [(link, a), (link, b)])
+
+
+def pair(db, tx, other):
+    pair_all(db, [(tx, other)])
 
 
 def unpair(db, tx):
     db.execute(
-        """UPDATE link_groups SET cancelled=CURRENT_TIMESTAMP WHERE kind='own' AND cancelled IS NULL
+        """UPDATE link_groups SET cancelled=CURRENT_TIMESTAMP WHERE kind IN ('own','reversal') AND cancelled IS NULL
         AND id IN (SELECT link FROM link_members WHERE tx=?)""",
         (tx,),
     )
+
+
+class Rule(Model):
+    merchant_key: str = Field(min_length=1)
+    merchant: Suggestion = ""
+    category: Suggestion = ""
+    kind: Hint = ""
+    remove: bool = False
+    token: str = ""
+
+
+def plan(db, change):
+    """Показывает, что изменит правило. Ничего не записывает."""
+    active = rules(db)
+    key = merchant_key(change.merchant_key)
+    rule = dict(
+        merchant=" ".join(change.merchant.split()),
+        category=tidy(change.category),
+        kind=change.kind,
+    )
+    updated = {k: v for k, v in active.items() if k != key}
+    if change.remove:
+        if key not in active:
+            raise ValueError("Правило уже удалено")
+    else:
+        if not any(rule.values()):
+            raise ValueError("Укажите название, категорию или назначение")
+        if rule["kind"] == "unknown":
+            raise ValueError("Правило не может задать неизвестное назначение")
+        updated[key] = rule
+        if merchant_key(rule["merchant"]) != key and key in follow(updated, rule["merchant"])[3]:
+            raise ValueError("Эти продавцы уже объединены. Сначала удалите прежнее правило")
+    before, after = entries(db, active), entries(db, updated)
+    fields = ("merchant", "category", "kind")
+    changes = [
+        dict(
+            id=i,
+            date=t["date"],
+            account=t["account"],
+            description=t["description"],
+            amount=t["amount"],
+            before={f: before[i][f] for f in fields},
+            after={f: t[f] for f in fields},
+        )
+        for i, t in after.items()
+        if any(before[i][f] != t[f] for f in fields)
+    ]
+    changes.sort(key=lambda c: c["date"], reverse=True)
+    kept = sum(
+        bool(t["history"]) and t["history"][-1]["value"]["origin"] == OWNER
+        for t in after.values()
+        if key in t["rule_keys"]
+    )
+    return dict(
+        merchant_key=key,
+        rule=None if change.remove else rule,
+        changes=changes,
+        kept=kept,
+        delta=sum(t["net"] for t in after.values()) - sum(t["net"] for t in before.values()),
+        token=hashlib.sha256(
+            json.dumps([key, change.remove, rule, changes], sort_keys=True).encode()
+        ).hexdigest(),
+    )
+
+
+def save_rule(db, change):
+    result = plan(db, change)
+    if result["token"] != change.token:
+        raise ValueError("Данные изменились. Посмотрите изменения ещё раз")
+    key, rule = result["merchant_key"], result["rule"]
+    db.execute(
+        """UPDATE rules SET cancelled=CURRENT_TIMESTAMP
+        WHERE merchant_key=? AND cancelled IS NULL""",
+        (key,),
+    )
+    if rule:
+        db.execute(
+            "INSERT INTO rules(merchant_key,merchant,category,kind) VALUES(?,?,?,?)",
+            (key, rule["merchant"], rule["category"], rule["kind"]),
+        )
 
 
 class Filters(Model):
@@ -235,9 +447,10 @@ def summary(rows, days):
         salary=sum(
             r["amount"]
             for r in rows
-            if r["kind"] == "income" and classify(r["sources"][0]["row"]) == "income"
+            if r["kind"] == "income" and classify(r["sources"][0]["row"]) == ("income", BANK)
         ),
         loan_payments=-total("loan_payment"),
+        by_hint=sum(r["net"] for r in rows if r["origin"] == HINT),
         unresolved_outgoing=sum(
             -r["amount"] for r in rows if r["status"] == "unresolved" and r["amount"] < 0
         ),
@@ -305,6 +518,14 @@ def dashboard(db, f):
         covered=covered,
         batches=batches,
         rows=list(rows.values()),
+        clear_pairs=clear_pairs(rows),
+        rules=[
+            {f: r[f] for f in ("id", "merchant_key", "merchant", "category", "kind", "created")}
+            for r in rules(db).values()
+        ],
+        known_categories=sorted(
+            set(CATEGORIES) | {t["category"] for t in rows.values() if t["category"]}
+        ),
         metrics=summary(selected, days),
         categories=categories,
         daily=daily,
