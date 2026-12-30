@@ -6,7 +6,7 @@ from datetime import date
 
 from pydantic import Field
 
-from . import aliases
+from . import aliases, trips
 from .contract import Hint, Model, Positive, Suggestion, tidy
 
 SPENDING = {"expense", "fee", "interest", "refund"}
@@ -164,7 +164,7 @@ def entries(db, active=None):
                 once=False,
                 origin=BANK,
                 sources=[],
-                events=[],
+                trips=[],
                 pair=None,
                 candidates=[],
                 history=[],
@@ -222,11 +222,6 @@ def entries(db, active=None):
                 t.update(category=category, category_from=OWNER)
             if name:
                 t.update(renamed_from=t["merchant"], merchant=name, merchant_key=merchant_key(name))
-    for item in db.execute(
-        "SELECT tx,name FROM event_members JOIN events ON event=id WHERE status='included'"
-    ):
-        if item["tx"] in result:
-            result[item["tx"]]["events"].append(item["name"])
     for (
         a,
         b,
@@ -254,6 +249,10 @@ def entries(db, active=None):
                 for o in sorted(possible.get(-t["amount"], []), key=distance)
                 if o["account"] != t["account"] or cancels(t) or cancels(o)
             ]
+    for trip in trips.load(db).values():
+        for t in result.values():
+            if trips.belongs(t, trip):
+                t["trips"].append(trip["id"])
     return result
 
 

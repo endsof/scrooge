@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   abs,
   category,
@@ -719,7 +719,12 @@ export function Overview({
   open,
   go,
   exclude,
-}: Props & { go: (page: 'Продавцы' | 'На разбор') => void; exclude: (id: number) => void }) {
+  banner,
+}: Props & {
+  go: (page: 'Продавцы' | 'На разбор') => void
+  exclude: (id: number) => void
+  banner: ReactNode
+}) {
   const m = data.metrics
   const props = { data, show, open }
   const cards: [string, string, (t: Entry) => boolean, string, Selection['metric'], keyof typeof icons][] = [
@@ -779,6 +784,7 @@ export function Overview({
           </button>
         ))}
       </div>
+      {banner}
       <div className="two wide">
         <Dynamics {...props} />
         <Categories {...props} />

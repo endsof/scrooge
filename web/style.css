@@ -829,6 +829,120 @@ pre {
   margin: 8px 0 0;
 }
 
+/* Поездки */
+.banner {
+  position: relative;
+  overflow: hidden;
+  padding: 21px 24px;
+  background: #e2f1f3;
+  border-color: #cfe5ea;
+  color: #113c43;
+}
+.banner > div {
+  position: relative;
+}
+.banner h2 {
+  font-size: 1.32rem;
+  letter-spacing: -0.03em;
+}
+.banner small {
+  margin-top: 5px;
+  color: #395e66;
+}
+.banner .spread .spread {
+  gap: 22px;
+}
+.banner strong {
+  margin: 0;
+  font-size: 1.6rem;
+}
+.banner .solid {
+  background: #104b54;
+  border-color: #104b54;
+  white-space: nowrap;
+}
+.mountains {
+  position: absolute;
+  right: 26%;
+  bottom: 0;
+  width: 37%;
+  height: 100%;
+  opacity: 0.72;
+  pointer-events: none;
+}
+.dark {
+  padding: 25px;
+  background: #0d4851;
+  border: none;
+  color: white;
+}
+.dark .mountains {
+  right: 0;
+  width: 45%;
+  opacity: 0.4;
+}
+.dark small,
+.dark p {
+  margin: 0;
+  color: #d5eeef;
+}
+.dark strong {
+  margin: 8px 0;
+  font-size: clamp(1.95rem, 4vw, 2.7rem);
+}
+.parts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.parts button {
+  margin-bottom: 16px;
+  padding: 16px 21px;
+  border-color: var(--line);
+  border-radius: 18px;
+  text-align: left;
+}
+.parts b {
+  display: block;
+  margin-top: 3px;
+  font-size: 1.26rem;
+  letter-spacing: -0.035em;
+}
+p.warn {
+  margin: 0 0 16px;
+}
+.days {
+  margin-top: 12px;
+}
+.days .item {
+  grid-template-columns: 74px 1fr 112px;
+  align-items: center;
+  padding: 7px 0;
+  font-size: 0.92rem;
+}
+.days .item:disabled {
+  opacity: 1;
+}
+.days b {
+  text-align: right;
+}
+.days .track {
+  display: block;
+  grid-column: auto;
+  height: 12px;
+  margin: 0;
+}
+.days .track span {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+  background: #187d7d;
+}
+.search {
+  margin-top: 12px;
+}
+
 /* Таблицы */
 .scroll {
   overflow-x: auto;
@@ -966,6 +1080,11 @@ dialog h3 + p {
   }
   .controls > :first-child {
     grid-column: 1 / -1;
+  }
+}
+@media (max-width: 1030px) {
+  .banner:not(.dark) .mountains {
+    display: none;
   }
 }
 @media (max-width: 680px) {
@@ -1158,5 +1277,49 @@ dialog h3 + p {
   dialog > .spread:first-child {
     margin: 0 -14px 14px;
     padding: 12px 14px;
+  }
+  nav {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    justify-content: space-around;
+    justify-items: center;
+  }
+  .banner {
+    padding: 15px;
+  }
+  .banner .spread {
+    flex-wrap: wrap;
+  }
+  .banner .spread .spread {
+    width: 100%;
+  }
+  .banner h2 {
+    font-size: 1.1rem;
+  }
+  .dark .mountains {
+    width: 75%;
+    opacity: 0.18;
+  }
+  .parts {
+    grid-auto-flow: row;
+    gap: 7px;
+    margin-bottom: 10px;
+  }
+  .parts button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 0;
+    padding: 11px 15px;
+  }
+  .parts b {
+    margin: 0;
+    font-size: 1.03rem;
+    white-space: nowrap;
+  }
+  .days .item {
+    grid-template-columns: 58px 1fr 92px;
+    gap: 0 8px;
+    font-size: 0.86rem;
   }
 }

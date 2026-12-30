@@ -1,0 +1,6 @@
+ALTER TABLE events ADD COLUMN cancelled TEXT;
+CREATE TABLE event_log(
+ id INTEGER PRIMARY KEY, event INTEGER NOT NULL REFERENCES events, value TEXT NOT NULL,
+ author TEXT DEFAULT 'Владелец', created TEXT DEFAULT CURRENT_TIMESTAMP
+);
+PRAGMA user_version=5;

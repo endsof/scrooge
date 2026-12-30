@@ -73,7 +73,7 @@ export type Entry = {
   origin: string
   pair: number | null
   once: boolean
-  events: string[]
+  trips: number[]
   selected: boolean
   excluded: boolean
   sources: Source[]
@@ -129,6 +129,22 @@ export type Selection = {
   metric?: keyof Report['metrics']
   range?: [string, string]
 }
+export type Trip = {
+  id: number
+  name: string
+  start: string
+  end: string
+  days: number
+  metrics: Report['metrics']
+  before: string
+  during: string
+  after: string
+  categories: Report['categories']
+  series: Report['series']
+  removed: number[]
+  unclear: number[]
+  unresolved_outgoing: string
+}
 export type Report = {
   period: [string | null, string | null]
   days: number
@@ -164,6 +180,7 @@ export type Report = {
     gaps: string[]
   } | null
   oneoffs: number[]
+  trips: Trip[]
   recurring: { key: string; name: string; amount: string; count: number; dates: string[]; total: string }[]
   loans: { bank: string; kind: string; count: number; cells: string[]; total: string }[]
   clear_pairs: { a: number; b: number; gap: number | null; sure: boolean; why: string }[]

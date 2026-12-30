@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import db, extract, ledger, report
+from app import db, extract, ledger, report, trips
 from app.contract import CATEGORIES, parse, reconcile
 from app.importer import Upload, process, rollback
 from app.main import wire
@@ -238,14 +238,108 @@ class Finance(unittest.TestCase):
         self.assertEqual(self.report(without=[ids["d08"]])["metrics"]["net_expenses"], 610000)
         with db.session(True) as c:
             ledger.undo(c, ids["d08"])
+            both = []
             for name in ("Отдых", "Дорога"):
-                event = c.execute("INSERT INTO events(name) VALUES(?)", (name,)).lastrowid
-                c.execute(
-                    "INSERT INTO event_members VALUES(?,?,'included','manual','')",
-                    (event, ids["d09"]),
-                )
+                trip = trips.Trip(name=name, start="2026-05-01T00:00", end="2026-05-02T23:59")
+                both.append(trips.save(c, trip))
+                trips.mark(c, trips.Mark(trip=both[-1], tx=ids["d09"], member=True))
         self.assertEqual(self.report()["metrics"]["net_expenses"], 610000)
-        self.assertEqual(self.report(without_events=True)["metrics"]["net_expenses"], 460000)
+        for chosen in (both, both[:1]):
+            report = self.report(without_trips=chosen)
+            self.assertEqual(report["metrics"]["net_expenses"], 460000)
+
+    def test_trip(self):
+        ids = self.month()
+
+        def save(**fields):
+            values = dict(name=" Горы  зимой ", start="2026-02-12T00:00", end="2026-02-15T23:59")
+            with db.session(True) as c:
+                return trips.save(c, trips.Trip(**values | fields))
+
+        def mark(name, member, trip=1):
+            with db.session(True) as c:
+                trips.mark(c, trips.Mark(trip=trip, tx=ids[name], member=member))
+
+        def members():
+            report = self.report()
+            names = {v: k for k, v in ids.items()}
+            inside = {names[r["id"]] for r in report["rows"] if r["trips"]}
+            return inside, report["trips"][0]
+
+        # Все траты внутри дат входят сами: продукты и возврат, купленный раньше.
+        self.assertEqual(save(), 1)
+        inside, trip = members()
+        self.assertEqual(inside, {"d10", "c03"})
+        self.assertEqual((trip["name"], trip["days"], trip["during"]), ("Горы зимой", 4, 90000))
+        # Лишнее убираем, билет вне дат добавляем. Даты и суммы самих операций не меняются.
+        mark("c03", False)
+        mark("d09", True)
+        inside, trip = members()
+        self.assertEqual(inside, {"d09", "d10"})
+        self.assertEqual((trip["before"], trip["during"], trip["after"]), (150000, 120000, 0))
+        self.assertEqual(trip["metrics"]["net_expenses"], 270000)
+        self.assertEqual(trip["metrics"]["per_day"], 67500)
+        self.assertEqual(trip["removed"], [ids["c03"]])
+        self.assertEqual([s["net"] for s in trip["series"]["day"]], [0, 0, 0, 120000])
+        self.assertEqual(self.report()["metrics"]["net_expenses"], 610000)
+        self.assertEqual(self.report(without_trips=[1])["metrics"]["net_expenses"], 340000)
+        period = self.report(start="2026-02-12", end="2026-02-15", without_trips=[1])
+        self.assertEqual(period["metrics"]["net_expenses"], -30000)
+        self.assertEqual(period["trips"], self.report()["trips"])
+        # Ручное решение переживает смену дат. Решение, совпавшее с датами, не хранится.
+        mark("c03", True)
+        mark("c03", False)
+        save(id=1, start="2026-02-10T00:00")
+        self.assertEqual(members()[0], {"d09", "d10", "w03"})
+        mark("c03", True)
+        with db.session() as c:
+            left = {r["tx"] for r in c.execute("SELECT tx FROM event_members")}
+            log = c.execute("SELECT count(*) FROM event_log").fetchone()[0]
+        self.assertEqual((left, log), ({ids["d09"]}, 7))
+        # Время важно в первый и последний день, операция без времени относится ко всему дню.
+        save(id=1, start="2026-02-11T08:00", end="2026-02-15T10:11")
+        mark("d09", False)
+        self.assertEqual(members()[0], {"c03"})
+        save(id=1, start="2026-02-07T23:00", end="2026-02-15T10:12")
+        self.assertEqual(members()[0], {"c02", "c03", "d09", "d10", "w03"})
+        # Неясное списание в поездку не входит, но о нём известно. После уточнения входит само.
+        trip = members()[1]
+        self.assertEqual((trip["unclear"], trip["unresolved_outgoing"]), ([ids["d08"]], 300000))
+        self.spend(ids["d08"])
+        self.assertIn("d08", members()[0])
+        with db.session(True) as c:
+            for fields in (dict(end="2026-02-01T00:00"), dict(name="  "), dict(id=5)):
+                values = dict(name="x", start="2026-02-02T00:00", end="2026-02-03T00:00") | fields
+                self.assertRaises(ValueError, trips.save, c, trips.Trip(**values))
+            self.assertRaises(ValueError, trips.mark, c, trips.Mark(trip=1, tx=999, member=True))
+            for bad in ("2026-02-30T10:00", "2026-02-03", "2026-2-3T10:00", "2026-02-03T25:00"):
+                self.assertRaises(ValueError, trips.Trip, name="x", start=bad, end=bad)
+            trips.delete(c, 1)
+            self.assertRaises(ValueError, trips.delete, c, 1)
+        report = self.report()
+        self.assertEqual((report["trips"], [r for r in report["rows"] if r["trips"]]), ([], []))
+
+    def test_trip_and_import(self):
+        self.load(upload())
+        with db.session(True) as c:
+            trip = trips.Trip(name="Март", start="2026-02-20T00:00", end="2026-03-31T23:59")
+            trips.save(c, trip)
+        self.assertEqual(self.report()["trips"][0]["during"], 0)
+        # Новая выписка пополняет поездку сама и откатывается без препятствий.
+        self.load(upload("suggestions"))
+        report = self.report()
+        self.assertGreater(report["trips"][0]["during"], 0)
+        with db.session(True) as c:
+            rollback(c, 2)
+        self.assertEqual(self.report()["trips"][0]["during"], 0)
+        # Ручная отметка откату мешает, пока поездка не удалена.
+        self.load(upload("suggestions"))
+        early = next(r["id"] for r in self.report()["rows"] if r["trips"])
+        with db.session(True) as c:
+            trips.mark(c, trips.Mark(trip=1, tx=early, member=False))
+            self.assertRaises(ValueError, rollback, c, 3)
+            trips.delete(c, 1)
+            rollback(c, 3)
 
     def test_reverse_and_text(self):
         u = upload()

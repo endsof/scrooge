@@ -249,7 +249,8 @@ def rollback(db, batch):
         """WITH orphan AS (
         SELECT tx FROM active WHERE batch=? EXCEPT SELECT tx FROM active WHERE batch<>?
         ) SELECT tx FROM orphan WHERE tx IN (
-          SELECT tx FROM decisions UNION SELECT tx FROM event_members UNION
+          SELECT tx FROM decisions UNION
+          SELECT tx FROM event_members JOIN events ON event=id WHERE cancelled IS NULL UNION
           SELECT tx FROM link_members JOIN link_groups ON link=id WHERE cancelled IS NULL
         )""",
         (batch, batch),

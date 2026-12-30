@@ -9,7 +9,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import aliases, db, extract, importer, ledger
+from . import aliases, db, extract, importer, ledger, trips
 from .contract import Model, Positive
 from .report import Filters, dashboard
 
@@ -50,7 +50,7 @@ async def error(request, exc):
 MONEY = set(
     """amount net delta credits debits gross_purchases refunds net_expenses per_day median_purchase
     average_purchase salary loan_payments by_hint unresolved_outgoing
-    gross cells total was now change""".split()
+    gross cells total was now change before during after""".split()
 )
 
 
@@ -91,6 +91,24 @@ def edit(change: ledger.Edit):
 def pair(tx: int, other: int):
     with db.session(True) as conn:
         ledger.pair(conn, tx, other)
+
+
+@app.post("/api/trip/save")
+def trip_save(trip: trips.Trip):
+    with db.session(True) as conn:
+        return {"id": trips.save(conn, trip)}
+
+
+@app.post("/api/trip/delete/{trip}")
+def trip_delete(trip: int):
+    with db.session(True) as conn:
+        trips.delete(conn, trip)
+
+
+@app.post("/api/trip/mark")
+def trip_mark(change: trips.Mark):
+    with db.session(True) as conn:
+        trips.mark(conn, change)
 
 
 class Pairs(Model):

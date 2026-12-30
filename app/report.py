@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from . import aliases
+from . import aliases, trips
 from .contract import CATEGORIES, Date, Model, Positive
 from .ledger import BANK, HINT, classify, clear_pairs, entries, rules
 
@@ -27,7 +27,7 @@ class Filters(Model):
     end: Date | None = None
     account: str = ""
     without: list[Positive] = []
-    without_events: bool = False
+    without_trips: list[Positive] = []
 
 
 def ratio(amount, count):
@@ -263,6 +263,30 @@ def covered_days(group, start, end):
     return count
 
 
+def journey(trip, rows):
+    """Вся стоимость поездки. Выбранные в обзоре даты и счёт на неё не действуют."""
+    first, last = trip["start"][:10], trip["end"][:10]
+    members = [r for r in rows if trip["id"] in r["trips"]]
+    during = [r for r in members if trips.inside(r, trip)]
+    aside = [r for r in members if not trips.inside(r, trip)]
+    unclear = [
+        r for r in rows if r["status"] == "unresolved" and r["amount"] < 0 and trips.inside(r, trip)
+    ]
+    return dict(
+        {f: trip[f] for f in ("id", "name", "start", "end")},
+        days=length(first, last),
+        metrics=summary(members, length(first, last)),
+        before=sum(r["net"] for r in aside if trips.moment(r) < trip["start"]),
+        during=sum(r["net"] for r in during),
+        after=sum(r["net"] for r in aside if trips.moment(r) > trip["end"]),
+        categories=shares(members),
+        series=series(during, first, last),
+        removed=[r["id"] for r in rows if r["net"] and trip["marks"].get(r["id"]) == "excluded"],
+        unclear=[r["id"] for r in unclear],
+        unresolved_outgoing=-sum(r["amount"] for r in unclear),
+    )
+
+
 def dashboard(db, f):
     batches = []
     coverage = defaultdict(list)
@@ -299,7 +323,7 @@ def dashboard(db, f):
     everything = []
     for t in rows.values():
         t["selected"] = (not f.account or t["account"] == f.account) and start <= t["date"] <= end
-        t["excluded"] = t["id"] in f.without or (f.without_events and bool(t["events"]))
+        t["excluded"] = t["id"] in f.without or bool({*t["trips"]} & {*f.without_trips})
         if t["excluded"] or (f.account and t["account"] != f.account):
             continue
         everything.append(t)
@@ -355,4 +379,5 @@ def dashboard(db, f):
         oneoffs=oneoffs(rows.values()),
         recurring=recurring(everything),
         loans=loans(everything, cuts),
+        trips=[journey(trip, rows.values()) for trip in trips.load(db).values()],
     )

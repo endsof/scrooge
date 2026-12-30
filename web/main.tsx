@@ -4,6 +4,7 @@ import { Import } from './Import'
 import { Icon, Overview, Segments } from './Overview'
 import { Merchants, RuleForm, target } from './Merchants'
 import { Pairs } from './Pairs'
+import { Banner, dates, TripForm, TripPage } from './Trips'
 import {
   abs,
   api,
@@ -84,7 +85,6 @@ function Detail({
         {category(t)}
         {t.category_from && ' · ' + t.category_from}
       </div>
-      {t.events.length > 0 && <p>События · {t.events.join(', ')}</p>}
       {t.sources.map(({ row: r, label, batch, check, reason }) => (
         <article key={batch + '-' + label + '-' + r.statement_id + '-' + r.row_no}>
           <b>
@@ -190,6 +190,22 @@ function Detail({
           </article>
         )}
       </fieldset>
+      {included(t) && data.trips.length > 0 && (
+        <article>
+          <h2>Поездка</h2>
+          {data.trips.map((trip) => (
+            <label key={trip.id}>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={t.trips.includes(trip.id)}
+                onChange={(e) => act('trip/mark', { trip: trip.id, tx: t.id, member: e.target.checked })}
+              />
+              {trip.name} · {dates(trip)}
+            </label>
+          ))}
+        </article>
+      )}
       {error && <p role="alert">{error}</p>}
       {!t.pair && !t.renamed_from && (t.named || included(t)) && (
         <RuleForm
@@ -255,16 +271,17 @@ function Help({ close }: { close: () => void }) {
   )
 }
 
-const pages = ['Обзор', 'Операции', 'Продавцы', 'На разбор', 'Импорт'] as const
+const pages = ['Обзор', 'Операции', 'Продавцы', 'Поездки', 'На разбор', 'Импорт'] as const
 type Page = (typeof pages)[number]
 const titles: Record<Page, string> = {
   Обзор: 'Анализ расходов',
   Операции: 'Все операции',
   Продавцы: 'Продавцы',
+  Поездки: 'Поездки',
   'На разбор': 'Разбор операций',
   Импорт: 'Импорт выписок',
 }
-const initial = { start: '', end: '', account: '', without: [] as number[], without_events: false }
+const initial = { start: '', end: '', account: '', without: [] as number[], without_trips: [] as number[] }
 function App() {
   const [data, setData] = useState<Report>()
   const [filters, setFilters] = useState(initial)
@@ -279,6 +296,8 @@ function App() {
   const [sort, setSort] = useState('date')
   const [custom, setCustom] = useState(false)
   const [help, setHelp] = useState(false)
+  const [tripId, setTripId] = useState<number>()
+  const [form, setForm] = useState(false)
   const seq = useRef(0)
   async function load(f = filters) {
     const request = ++seq.current
@@ -299,15 +318,13 @@ function App() {
   function filter(f: Partial<typeof filters>) {
     load({ ...filters, ...f }).catch((e) => setError(e.message))
   }
-  const exclude = (id: number) =>
-    filter({
-      without: filters.without.includes(id)
-        ? filters.without.filter((x) => x !== id)
-        : [...filters.without, id],
-    })
+  const toggle = (list: number[], id: number) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
+  const exclude = (id: number) => filter({ without: toggle(filters.without, id) })
   function navigate(next: Page, sel?: Selection) {
     const review = next === 'На разбор'
     setSelection(sel)
+    setTripId(undefined)
     setPage(next)
     setKind('')
     setQuery('')
@@ -328,7 +345,18 @@ function App() {
   const switches = [...new Set([...data.oneoffs, ...filters.without])]
     .map((id) => ({ ...data.rows.find((t) => t.id === id)!, off: filters.without.includes(id) }))
     .filter((t) => t.id && (t.off || t.selected))
-  const events = data.rows.some((t) => t.events.length > 0)
+  // Поездку показываем в обзоре, если в выбранном периоде есть её платежи или она исключена.
+  const journeys = data.trips.filter(
+    (trip) =>
+      filters.without_trips.includes(trip.id) ||
+      data.rows.some((t) => t.selected && t.trips.includes(trip.id)),
+  )
+  const trip = current === 'Поездки' ? data.trips.find((x) => x.id === tripId) : undefined
+  const visit = (id: number) => {
+    navigate('Поездки')
+    setTripId(id)
+  }
+  const called = (id: number) => data.trips.find((x) => x.id === id)?.name || ''
   const filtered = own
     ? data.rows.filter(
         (t) =>
@@ -343,7 +371,7 @@ function App() {
       (!selection || selection.test(t)) &&
       (!kind || kind === t.kind) &&
       (!status || status === t.status) &&
-      [t.merchant, t.description, t.city, category(t), t.account, t.bank, ...t.events]
+      [t.merchant, t.description, t.city, category(t), t.account, t.bank, ...t.trips.map(called)]
         .join(' ')
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
@@ -362,6 +390,8 @@ function App() {
   const [from, to] = own || data.period
   const covered = (a: string) => data.coverage[a].reduce((max, [, end]) => (end > max ? end : max), '')
   // Счета, выписки которых кончаются раньше периода.
+  // Импорт и поездки не зависят от выбранных дат и счёта.
+  const whole = current === 'Импорт' || current === 'Поездки'
   const early = active.filter((a) => to && covered(a) && covered(a) < to)
   const at = data.months.find((m) => m.start === filters.start && m.end === filters.end)
   const span = custom ? 'dates' : at ? at.start : filters.start || filters.end ? 'dates' : 'all'
@@ -393,7 +423,11 @@ function App() {
               <Icon name="info" />
               <span className="label">Как считали</span>
             </button>
-            <button className="solid" disabled={current === 'Импорт'} onClick={() => download(rows)}>
+            <button
+              className="solid"
+              disabled={current === 'Импорт' || (current === 'Поездки' && !trip)}
+              onClick={() => download(trip ? data.rows.filter((t) => t.trips.includes(trip.id)) : rows)}
+            >
               <Icon name="download" />
               Экспорт
             </button>
@@ -414,8 +448,16 @@ function App() {
         )}
         <div className="spread title">
           <div>
-            <h1>{selection?.title || titles[current]}</h1>
-            {current !== 'Импорт' && (
+            <h1>{trip?.name || selection?.title || titles[current]}</h1>
+            {trip && (
+              <div className="sub">
+                {dates(trip)} {trip.end.slice(0, 4)}
+                {(trip.start.slice(11) !== '00:00' || trip.end.slice(11) !== '23:59') &&
+                  ' · с ' + trip.start.slice(11) + ' до ' + trip.end.slice(11)}{' '}
+                · {plural(trip.days, 'день', 'дня', 'дней')} · Все счета
+              </div>
+            )}
+            {!whole && (
               <div className="sub">
                 {from && to && range(from, to) + ' ' + to.slice(0, 4) + ' · '}
                 {!own && plural(data.days, 'день', 'дня', 'дней') + ' · '}
@@ -447,7 +489,15 @@ function App() {
               </div>
             )}
           </div>
-          {current !== 'Импорт' && (
+          {current === 'Поездки' && (
+            <div className="filters">
+              {trip && <button onClick={() => setTripId(undefined)}>← Все поездки</button>}
+              <button className={trip ? '' : 'solid'} onClick={() => setForm(true)}>
+                {trip ? 'Изменить' : 'Создать поездку'}
+              </button>
+            </div>
+          )}
+          {!whole && (
             <div className="filters">
               {selection && <button onClick={() => navigate('Обзор')}>← К обзору</button>}
               {!own && (
@@ -521,10 +571,42 @@ function App() {
               setNotice(done)
             }}
           />
+        ) : trip ? (
+          <TripPage
+            key={trip.id}
+            trip={trip}
+            data={data}
+            open={open}
+            mark={(tx, member) =>
+              save('trip/mark', { trip: trip.id, tx, member }).catch((e) => setError(e.message))
+            }
+          />
+        ) : current === 'Поездки' ? (
+          data.trips.length ? (
+            data.trips.map((t) => <Banner key={t.id} trip={t} show={() => visit(t.id)} />)
+          ) : (
+            <section>
+              <h2>Поездок пока нет</h2>
+              <p>
+                Укажите название, начало и конец. Все расходы за это время соберутся в одну сумму, а в обзоре
+                появится переключатель, чтобы посмотреть траты без поездки.
+              </p>
+            </section>
+          )
         ) : (
           <>
-            {(switches.length > 0 || events) && (
+            {(switches.length > 0 || journeys.length > 0) && (
               <div className="switches">
+                {journeys.map((t) => (
+                  <label key={'trip' + t.id} title={dates(t)}>
+                    <input
+                      type="checkbox"
+                      checked={filters.without_trips.includes(t.id)}
+                      onChange={() => filter({ without_trips: toggle(filters.without_trips, t.id) })}
+                    />
+                    Без поездки «{t.name}» · {money(t.metrics.net_expenses, false)}
+                  </label>
+                ))}
                 {switches.map((t) => (
                   <label key={t.id} title={date(t.date)}>
                     <input type="checkbox" checked={t.off} onChange={() => exclude(t.id)} />
@@ -532,16 +614,6 @@ function App() {
                     {money(t.net, false)}
                   </label>
                 ))}
-                {events && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={filters.without_events}
-                      onChange={(e) => filter({ without_events: e.target.checked })}
-                    />
-                    Без событий
-                  </label>
-                )}
               </div>
             )}
             {current === 'Обзор' ? (
@@ -558,6 +630,9 @@ function App() {
                     open={open}
                     go={navigate}
                     exclude={exclude}
+                    banner={journeys.map((t) => (
+                      <Banner key={t.id} trip={t} show={() => visit(t.id)} />
+                    ))}
                   />
                 )}
               </>
@@ -651,6 +726,17 @@ function App() {
               </>
             )}
           </>
+        )}
+        {form && (
+          <TripForm
+            trip={trip}
+            close={() => setForm(false)}
+            saved={async (saved) => {
+              await load({ ...filters, without_trips: saved ? filters.without_trips : [] })
+              setForm(false)
+              setTripId(saved)
+            }}
+          />
         )}
         {help && <Help close={() => setHelp(false)} />}
         {detail && <Detail key={id} t={detail} data={data} open={open} reload={() => load()} save={save} />}
