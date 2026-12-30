@@ -67,6 +67,9 @@ export type Entry = {
   merchant: string
   merchant_key: string
   renamed_from: string
+  // Название, которое владелец дал человеку, телефону или счёту. source_name — как в выписке.
+  personal: boolean
+  source_name: string
   rule_keys: string[]
   named: boolean
   city: string
@@ -78,6 +81,8 @@ export type Entry = {
   excluded: boolean
   sources: Source[]
   candidates: number[]
+  // Решение, которое снимет отмена.
+  decision: number | null
   history: {
     at: string
     reason: string
@@ -244,6 +249,25 @@ export function month(v: string, all: { start: string }[], full = false) {
   const years = new Set(all.map((m) => m.start.slice(0, 4))).size > 1
   return name[0].toUpperCase() + name.slice(1) + (years ? ' ' + v.slice(0, 4) : '')
 }
+// Календарные даты считаем в UTC, чтобы перевод часов их не сдвигал.
+const iso = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10)
+const parts = (v: string) => v.split('-').map(Number)
+export function shift(v: string, days: number) {
+  const [y, m, d] = parts(v)
+  return iso(y, m - 1, d + days)
+}
+// 31 января плюс месяц — последний день февраля.
+export function turn(v: string, months: number) {
+  const [y, m, d] = parts(v)
+  const last = Number(iso(y, m + months, 0).slice(8))
+  return iso(y, m - 1 + months, Math.min(d, last))
+}
+// Шесть недель с понедельника, в которые попадает весь месяц даты.
+export function weeks(v: string) {
+  const first = v.slice(0, 8) + '01'
+  const before = (new Date(first).getUTCDay() + 6) % 7
+  return Array.from({ length: 42 }, (_, i) => shift(first, i - before))
+}
 const rules = new Intl.PluralRules('ru')
 // Формы для 1, 2 и 5.
 export function plural(n: number, one: string, few: string, many: string) {
@@ -275,14 +299,12 @@ export function explanation(t: Entry) {
 export function directory(data: Report) {
   const accounts = new Map(data.rows.map((t) => [t.account, t.bank]))
   const merchants = new Map<string, string>()
-  for (const t of data.rows)
-    if (
-      t.named &&
-      !t.renamed_from &&
-      (included(t) || t.kind === 'loan_payment') &&
-      !/^(лицо|счет|телефон|номер)\d+$/.test(t.merchant_key)
-    )
-      merchants.set(t.merchant, t.category)
+  for (const t of data.rows) {
+    if (!t.named || t.renamed_from || !(included(t) || t.kind === 'loan_payment')) continue
+    // Личное название остаётся в приложении. Метки из разбора PDF в ручном промпте ничего не значат.
+    const name = t.personal ? t.source_name : t.merchant
+    if (!/\[[А-ЯЁ]+\d+\]/.test(name)) merchants.set(name, t.category)
+  }
   const lines = (items: string[]) => items.sort((a, b) => a.localeCompare(b, 'ru')).join('\n')
   return [
     'Счета',

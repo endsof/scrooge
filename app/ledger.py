@@ -37,10 +37,26 @@ HINT = "Подсказка импорта"
 RULE = "Правило владельца"
 OWNER = "Владелец"
 SELF = "Перевод себе"
+UNDO = "Отмена решения"
 # Минут между сторонами перевода, при которых пара считается вероятной.
 PAIR_MINUTES = 10
 # Дней, если номер счёта второй стороны прямо указан в операции. Межбанк бывает небыстрым.
 PAIR_DAYS = 3
+
+
+def labelled(t):
+    """Вместо продавца в выписке стоит метка человека, телефона или счёта."""
+    return bool(aliases.labels(t["source_name"]))
+
+
+def by_transfer(t):
+    """Деньги ушли или пришли переводом, поэтому получатель может быть человеком."""
+
+    def moved(r):
+        raw, text = (r[f].strip().casefold() for f in ("raw_type", "description"))
+        return r["hint"] in TRANSFERS or "перевод" in text or bank_kind(raw, text, "") in TRANSFERS
+
+    return any(moved(source["row"]) for source in t["sources"])
 
 
 def fits(kind, amount):
@@ -137,6 +153,29 @@ def cancels(t):
     return t["amount"] > 0 and ("отмен" in text or "возврат" in text)
 
 
+def in_force(history):
+    """Действующее решение. Отмена возвращает к тому, что было до отменённого решения."""
+    order = {h["id"]: n for n, h in enumerate(history)}
+    n = len(history) - 1
+    while n >= 0 and history[n]["undoes"]:
+        n = order[history[n]["undoes"]] - 1
+    return history[n]["id"] if n >= 0 else None
+
+
+def undone(change, last):
+    """Номер отменённого решения или None. Прежние версии отменяли последнюю запись без номера."""
+    found = json.loads(change["value"]).get("undoes")
+    if found or not last or change["reason"] != UNDO:
+        return found
+    swapped = (change["value"], change["previous"]) == (last["previous"], last["value"])
+    return last["id"] if swapped else None
+
+
+def outward(t):
+    """Название для внешней модели. Имя, данное владельцем человеку, остаётся в приложении."""
+    return t["source_name"] if t["personal"] else t["merchant_name"]
+
+
 def entries(db, active=None):
     active = rules(db) if active is None else active
     known = aliases.load(db)
@@ -195,6 +234,7 @@ def entries(db, active=None):
         if t["kind"] in TRANSFERS and (t["to_accounts"] or t["to_self"]):
             t.update(origin=SELF, status="proposed")
         t["named"] = bool(t["merchant"])
+        t["source_name"] = t["merchant"]
         t["merchant_name"], category, kind, t["rule_keys"] = follow(
             active, t["merchant"] or t["description"]
         )
@@ -208,12 +248,31 @@ def entries(db, active=None):
         # Общее описание вроде «Перевод» не определяет получателя, поэтому нужен продавец.
         if kind and t["named"] and fits(kind, t["amount"]):
             t.update(kind=kind, origin=RULE, status="proposed")
+    last = {}
     for change in db.execute("SELECT * FROM decisions ORDER BY id"):
         t = result.get(change["tx"])
         if t:
-            value = json.loads(change["value"])
-            t["history"].append(dict(at=change["created"], reason=change["reason"], value=value))
+            t["history"].append(
+                dict(
+                    id=change["id"],
+                    at=change["created"],
+                    reason=change["reason"],
+                    value=json.loads(change["value"]),
+                    undoes=undone(change, last.get(t["id"])),
+                )
+            )
+            last[t["id"]] = change
+    # Правило может дать человеку личное название. Название, известное из выписок, личным не считается.
+    # При ручном импорте метки нет, поэтому человеком может быть любой получатель перевода.
+    given = {
+        merchant_key(t["merchant_name"])
+        for t in result.values()
+        if labelled(t) or t["named"] and t["rule_keys"] and by_transfer(t)
+    }
+    given -= {merchant_key(t["source_name"]) for t in result.values() if not labelled(t)}
     for t in result.values():
+        t["personal"] = merchant_key(t["merchant_name"]) in given
+        t["decision"] = in_force(t["history"])
         # Отмена правки возвращает операцию под действие правил, а не замораживает их прошлый итог.
         if t["history"] and (value := t["history"][-1]["value"])["origin"] == OWNER:
             category, name = value["category"], value.get("name", "")
@@ -339,13 +398,15 @@ def edit(db, change):
 
 
 def undo(db, tx):
+    """Каждая отмена снимает ещё одно решение, пока операция не вернётся к выписке и правилам."""
     t = entries(db).get(tx)
-    if not t or t["pair"] or not t["history"]:
+    if not t or t["pair"] or not t["decision"]:
         raise ValueError("Нет доступного решения")
+    found = db.execute("SELECT * FROM decisions WHERE id=?", (t["decision"],)).fetchone()
+    value = json.loads(found["previous"]) | {"undoes": found["id"]}
     db.execute(
-        """INSERT INTO decisions(tx,previous,value,reason)
-        SELECT tx,value,previous,'Отмена решения' FROM decisions WHERE tx=? ORDER BY id DESC LIMIT 1""",
-        (tx,),
+        "INSERT INTO decisions(tx,previous,value,reason) VALUES(?,?,?,?)",
+        (tx, found["value"], json.dumps(value), UNDO),
     )
 
 

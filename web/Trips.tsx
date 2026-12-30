@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, category, day, included, money, percent, place, plural, range } from './shared'
 import { type Entry, type Report, type Trip } from './shared'
+import { Period } from './Period'
 
 const colors = ['#0c8976', '#4f8ba3', '#7985d5', '#e09a4f']
 export const dates = (t: Trip) => range(t.start.slice(0, 10), t.end.slice(0, 10))
@@ -69,6 +70,7 @@ export function TripForm({
   const [name, setName] = useState(trip?.name || '')
   const [start, setStart] = useState((trip?.start || 'T00:00').split('T'))
   const [end, setEnd] = useState((trip?.end || 'T23:59').split('T'))
+  const [picking, setPicking] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   async function run(work: () => Promise<void>) {
@@ -81,22 +83,11 @@ export function TripForm({
       setBusy(false)
     }
   }
-  const moment = (title: string, value: string[], set: (v: string[]) => void, spare: string) => (
-    <div className="two">
-      <label>
-        {title}
-        <input type="date" required value={value[0]} onChange={(e) => set([e.target.value, value[1]])} />
-      </label>
-      <label>
-        Время
-        <input
-          type="time"
-          aria-label={title + ', время'}
-          value={value[1]}
-          onChange={(e) => set([value[0], e.target.value || spare])}
-        />
-      </label>
-    </div>
+  const clock = (title: string, value: string[], set: (v: string[]) => void, spare: string) => (
+    <label>
+      {title}
+      <input type="time" value={value[1]} onChange={(e) => set([value[0], e.target.value || spare])} />
+    </label>
   )
   return (
     <dialog ref={ref} onCancel={close} aria-label="Поездка">
@@ -109,6 +100,7 @@ export function TripForm({
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          if (!start[0]) return setError('Выберите даты поездки')
           run(async () => {
             const body = { id: trip?.id ?? null, name, start: start.join('T'), end: end.join('T') }
             await saved((await api<{ id: number }>('trip/save', body)).id)
@@ -126,8 +118,21 @@ export function TripForm({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          {moment('Начало', start, setStart, '00:00')}
-          {moment('Конец', end, setEnd, '23:59')}
+          <Period
+            label="Даты поездки"
+            value={[start[0], end[0]]}
+            set={([a, b]) => {
+              setStart([a, start[1]])
+              setEnd([b, end[1]])
+              setError('')
+            }}
+            open={picking}
+            toggle={setPicking}
+          />
+          <div className="two">
+            {clock('Время начала', start, setStart, '00:00')}
+            {clock('Время конца', end, setEnd, '23:59')}
+          </div>
           <p>
             Все расходы между началом и концом войдут в поездку сами. Билеты и другие платежи вне этих дат
             можно добавить потом, лишнее — убрать. Время сравнивается с тем, что указано в выписке.

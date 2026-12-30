@@ -5,6 +5,7 @@ import { Icon, Overview, Segments } from './Overview'
 import { Insights } from './Insights'
 import { Merchants, RuleForm, target } from './Merchants'
 import { Pairs } from './Pairs'
+import { Period } from './Period'
 import { Banner, dates, TripForm, TripPage } from './Trips'
 import {
   abs,
@@ -187,7 +188,7 @@ function Detail({
             >
               Сохранить
             </button>
-            {t.history.length > 0 && <button onClick={() => act('undo/' + t.id)}>Отменить решение</button>}
+            {t.decision && <button onClick={() => act('undo/' + t.id)}>Отменить решение</button>}
           </article>
         )}
       </fieldset>
@@ -291,12 +292,13 @@ function App() {
   const [selection, setSelection] = useState<Selection>()
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('')
-  const [status, setStatus] = useState('unresolved')
+  const [status, setStatus] = useState('')
   const [id, open] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(false)
   const [sort, setSort] = useState('date')
   const [custom, setCustom] = useState(false)
+  const [picking, setPicking] = useState(false)
   const [help, setHelp] = useState(false)
   const [tripId, setTripId] = useState<number>()
   const [form, setForm] = useState(false)
@@ -519,6 +521,7 @@ function App() {
                   ]}
                   set={(value) => {
                     setCustom(value === 'dates')
+                    setPicking(value === 'dates')
                     if (value === 'dates') return
                     const m = data.months.find((x) => x.start === value)
                     filter({ start: m?.start || '', end: m?.end || '' })
@@ -526,24 +529,14 @@ function App() {
                 />
               )}
               {span === 'dates' && !own && (
-                <>
-                  <label>
-                    С
-                    <input
-                      type="date"
-                      value={filters.start}
-                      onChange={(e) => filter({ start: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    По
-                    <input
-                      type="date"
-                      value={filters.end}
-                      onChange={(e) => filter({ end: e.target.value })}
-                    />
-                  </label>
-                </>
+                <Period
+                  label="Период"
+                  value={[from || '', to || '']}
+                  set={([start, end]) => filter({ start, end })}
+                  open={picking}
+                  toggle={setPicking}
+                  last={active.map(covered).sort().at(-1)}
+                />
               )}
               <select
                 aria-label="Счёт"

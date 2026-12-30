@@ -211,9 +211,24 @@ def comparable(cuts, chosen):
     return (before[0], before[0][:8] + day), (after[0], after[0][:8] + day)
 
 
-def comparison(rows, cuts, chosen, coverage):
+def matched(cuts, chosen, coverage):
+    """Отрезки для сравнения. Ноль в месяце без выписок не значит, что трат не было."""
     periods = comparable(cuts, chosen)
-    if not periods or not all(loaded(coverage, *period) for period in periods):
+    return periods if periods and all(loaded(coverage, *period) for period in periods) else None
+
+
+def gaps(coverage, periods):
+    """Счета, выписки которых покрывают не все сравниваемые дни."""
+    return sorted(
+        account
+        for account, group in coverage.items()
+        if any(covered_days(group, lo, hi) < length(lo, hi) for lo, hi in periods)
+    )
+
+
+def comparison(rows, cuts, chosen, coverage):
+    periods = matched(cuts, chosen, coverage)
+    if not periods:
         return None
     totals = [
         {
@@ -236,11 +251,7 @@ def comparison(rows, cuts, chosen, coverage):
         percent=ratio(abs(now - was) * 1000, was) if was > 0 else None,
         up=[m for m in moves if m["change"] > 0][:3],
         down=[m for m in moves if m["change"] < 0][:3],
-        gaps=sorted(
-            account
-            for account, group in coverage.items()
-            if any(covered_days(group, lo, hi) < length(lo, hi) for lo, hi in periods)
-        ),
+        gaps=gaps(coverage, periods),
     )
 
 

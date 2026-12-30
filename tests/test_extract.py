@@ -356,6 +356,49 @@ class Extract(unittest.TestCase):
         result = insights.assemble(answer, fact, masker)
         self.assertTrue(result["items"][-1]["parts"][0].startswith("Мария Сергеевна"))
 
+    def test_rule_name_stays_local(self):
+        """Название, которое правило дало человеку, внешняя модель не получает."""
+        self.load([self.parse(A), self.parse(B)])
+        person = next(r for r in self.report()["rows"] if "Мария" in r["merchant"])
+
+        def rule(key, name, **fields):
+            change = ledger.Rule(merchant_key=key, merchant=name, **{"category": "Другое"} | fields)
+            with db.session(True) as c:
+                change.token = ledger.plan(c, change)["token"]
+                ledger.save_rule(c, change)
+
+        def sent():
+            with db.session() as c:
+                fact, masker = insights.collect(c, report.Filters())
+                return extract.directory(c), fact, masker
+
+        label = person["source_name"]
+        rule(person["merchant_key"], "Няня Маша", kind="expense")
+        # Название магазина личным не считается, оно нужно модели для единообразия.
+        rule("кофе дома", "Кофейня у дома")
+        directory, fact, masker = sent()
+        for text in (directory, fact.text):
+            self.assertNotIn("Маша", text)
+            self.assertIn(label, text)
+            self.assertIn("Кофейня у дома", text)
+            self.assertNotIn("Кофе Дома", text)
+        # Владелец видит своё название и на экране инсайтов.
+        answer = json.loads(json.dumps(reply(insights.PROMPT + fact.text, "summary")))
+        result = insights.assemble(answer, fact, masker)
+        self.assertTrue(result["items"][-1]["parts"][0].startswith("Няня Маша"))
+        # Магазин, объединённый с человеком, уходит под названием из выписки.
+        rule("ozon", "Няня Маша")
+        directory, fact, _ = sent()
+        for text in (directory, fact.text):
+            self.assertNotIn("Маша", text)
+            self.assertIn("Ozon", text)
+        # Человек, объединённый с известным магазином, личного названия не получает.
+        rule("ozon", "", remove=True)
+        rule(person["merchant_key"], "Ozon", kind="expense")
+        rows = {r["source_name"]: r for r in self.report()["rows"]}
+        self.assertFalse(rows[label]["personal"] or rows["Ozon"]["personal"])
+        self.assertNotIn(label, sent()[0])
+
     def test_insights_text(self):
         fact = insights.Facts()
         fact("Сумма", "10 ₽")
@@ -375,8 +418,43 @@ class Extract(unittest.TestCase):
             ("Ушло {F0}", None),
             ("Ушло F1", None),
             ("", None),
+            # Название в начале предложения бывает с заглавной буквы.
+            ("кафе 12 подорожало", ["кафе 12 подорожало"]),
         ):
             self.assertEqual(insights.parts(text, fact), parts, text)
+        # Месяц из фактов можно склонять, другой год или месяц — число от модели.
+        fact.months = {"2026-12", "2027-01", "2027-05"}
+        for text, accepted in (
+            ("Траты выросли в декабре 2026 года", True),
+            ("Декабрь 2026 оказался дорогим", True),
+            ("С декабря 2026 по январь 2027", True),
+            ("В мае 2027 спокойнее", True),
+            ("Траты выросли в декабре 2025 года", False),
+            ("Траты выросли в ноябре 2026 года", False),
+            ("Траты за 2026 год", False),
+            ("Декабрь 20261", False),
+        ):
+            self.assertEqual(insights.parts(text, fact) is not None, accepted, text)
+        # Число словами проверить нельзя так же, как и цифрами.
+        for text in (
+            "Расходы выросли вдвое",
+            "Кафе заняли треть расходов",
+            "Ушло десять тысяч рублей",
+            "Всего пять покупок",
+            "Больше половины трат",
+            "Прошло двенадцать дней",
+            "Потрачено пятьсот рублей",
+        ):
+            self.assertIsNone(insights.parts(text, fact), text)
+        for text in (
+            "Одна крупная покупка изменила итог",
+            "Семья стала чаще заказывать еду",
+            "Третий месяц подряд растут кафе",
+            "Сотрудник банка тут ни при чём",
+            "В среднем за тридцать дней — {F1}",
+            "Траты выросли в первой половине месяца",
+        ):
+            self.assertIsNotNone(insights.parts(text, fact), text)
         self.assertEqual(insights.rub(-123450), "−1 235 ₽")
         self.assertEqual(insights.rub(100000050), "1 000 001 ₽")
         self.assertEqual(
@@ -504,6 +582,242 @@ class Extract(unittest.TestCase):
         second = dict(date="2026-11-01", time="", amount="")
         fault = extract.check(second, [(1, "01.11.2026 100037  KOFE DOMA")], page)
         self.assertIn("продолжение", fault)
+
+    def test_lines_between_accounts(self):
+        """Операции между разделами счетов не пропадают молча."""
+        real, blank = extract.ask, dict(credits="", debits="", opening="", closing="")
+
+        def parse(*answers):
+            queue, prompts = list(answers), []
+
+            def ask(prompt, schema, **rest):
+                answer = real(prompt, schema, **rest)
+                if "sections" in answer:
+                    prompts.append(prompt)
+                    spans = queue.pop(0) if len(queue) > 1 else queue[0]
+                    one = answer["sections"][0] | blank
+                    answer["sections"] = [one | dict(first_line=a, last_line=b) for a, b in spans]
+                return answer
+
+            with patch.object(extract, "ask", ask):
+                return extract.extract(A, aliases.Masker(), "", "x"), prompts
+
+        def counts(result):
+            return [len(s["rows"]) for s in result]
+
+        whole, gap = [(1, 11), (12, 15)], [(1, 11), (14, 15)]
+        result, prompts = parse(whole)
+        self.assertEqual((counts(result), len(prompts)), ([2, 4], 1))
+        # Модель исправляет границы после замечания. Личных данных в нём нет.
+        result, prompts = parse(gap, whole)
+        self.assertEqual((counts(result), len(prompts)), ([2, 4], 2))
+        self.assertEqual([s["notes"] for s in result], [[], []])
+        remark = prompts[1][len(prompts[0]) :]
+        self.assertEqual(re.findall(r"^(\d+)\|", remark, re.M), ["12", "13"])
+        self.assertIn("не вошли ни в один раздел", remark)
+        self.assertNotIn("2222", remark)
+        # Если строки так и остались вне счетов, об этом сказано у соседней выписки.
+        result, prompts = parse(gap)
+        self.assertEqual((counts(result), len(prompts)), ([2, 2], extract.ATTEMPTS))
+        note = "Стр. {} — не вошли ни в один счёт строки, похожие на операции · {}"
+        self.assertEqual([s["notes"] for s in result], [[note.format(1, 2)], []])
+        # Лучший из ответов сохраняется, даже если следующий хуже или непригоден.
+        for worse in ([(1, 10), (15, 15)], [(5, 3), (1, 2)]):
+            result, _ = parse(gap, worse)
+            self.assertEqual(counts(result), [2, 2])
+        # Потери до первого раздела и после последнего тоже видны.
+        result, _ = parse([(11, 12), (13, 13)])
+        self.assertEqual([s["notes"] for s in result], [[note.format(1, 1)], [note.format(2, 2)]])
+
+    def scripted(self, text, rows, **meta):
+        """Разбор своего текста с готовыми ответами. rows — список или функция от запроса."""
+        lines = [(1, line) for line in textwrap.dedent(text).strip().splitlines()]
+        prompts = []
+        section = dict(
+            dict.fromkeys(("owner", "currency", "period_start", "period_end", "printed_count"), ""),
+            **dict.fromkeys(("credits", "debits", "opening", "closing"), ""),
+            **dict(first_line=1, last_line=len(lines), bank="Демо", account_type="debit"),
+            **dict(own_numbers=[], balance_basis="ledger"),
+        )
+
+        def ask(prompt, schema, **rest):
+            if "sections" in schema["properties"]:
+                return {"sections": [section | meta]}
+            prompts.append(prompt)
+            found = rows(prompt) if callable(rows) else rows
+            return json.loads(json.dumps({"rows": found}))
+
+        with (
+            patch.object(extract, "ask", ask),
+            patch.object(pdftext, "read", lambda data: (1, lines)),
+        ):
+            return extract.extract(b"", aliases.Masker(), "", "x")[0], prompts
+
+    def line(self, number, day, amount, **fields):
+        empty = ("time", "posted_date", "balance", "bank_tx_id", "raw_type", "merchant")
+        return dict(
+            dict.fromkeys((*empty, "category", "city"), ""),
+            line=number,
+            date=day,
+            date_basis="operation",
+            direction="out",
+            amount=amount,
+            description="Кафе",
+            hint="expense",
+        ) | dict(fields)
+
+    def test_negative_balance(self):
+        """Минус у остатка берётся из текста, даже если модель его не написала."""
+        text = """
+            Демо Банк   Выписка по счёту
+            Остаток на начало   -500,00
+            Остаток на конец   500,00
+            02.11.2026   Кафе   -1 000,00   -1 500,00
+            03.11.2026   Зарплата   +2 000,00   500,00
+        """
+        for minus in ("", "-"):
+            rows = [
+                self.line(4, "2026-11-02", "1 000,00", balance=minus + "1 500,00"),
+                self.line(5, "2026-11-03", "2 000,00", balance="500,00", hint="income"),
+            ]
+            result, _ = self.scripted(text, rows, opening=minus + "500,00", closing="500,00")
+            m = result["manifest"]
+            # Сумма 500,00 напечатана и с минусом, и без него, поэтому остаток решает ответ модели.
+            self.assertEqual(m["opening_minor"], -50000 if minus else 50000)
+            self.assertEqual(m["closing_minor"], 50000)
+            self.assertEqual(
+                [r["balance_after_minor"] for r in result["rows"]], [-150000, 50000], minus
+            )
+        self.assertIn("у отрицательного остатка сохраняй минус", extract.COMMON.replace("\n", " "))
+        for line, value, expected in (
+            ("Остаток   -500,00", "500,00", -50000),
+            ("Остаток   500,00", "-500,00", 50000),
+            # Сумма операции совпала с остатком, а тире может быть знаком препинания.
+            ("Кафе   -500,00   500,00", "500,00", 50000),
+            ("Кафе   -500,00   -500,00", "500,00", -50000),
+            ("Остаток – 500,00", "500,00", 50000),
+            ("Остаток – 500,00", "-500,00", -50000),
+            ("Остаток   0,00", "0,00", 0),
+            ("Остаток   700,00", "500,00", None),
+        ):
+            self.assertEqual(extract.balance(value, [(1, line)]), expected, (line, value))
+
+    def test_whole_rubles(self):
+        """Операция без копеек — отдельная операция, а её потеря не остаётся незамеченной."""
+        text = """
+            Демо Банк   Выписка по счёту
+            02.11.2026   Кафе   -99,90 ₽
+            03.11.2026   Книги   -1 480 ₽
+            04.11.2026   Еда   -250,50 ₽
+        """
+        rows = [
+            self.line(2, "2026-11-02", "99,90"),
+            self.line(3, "2026-11-03", "1 480"),
+            self.line(4, "2026-11-04", "250,50"),
+        ]
+        result, prompts = self.scripted(text, rows)
+        self.assertEqual((len(prompts), result["manifest"]["issues"]), (1, []))
+        self.assertEqual([r["amount_minor"] for r in result["rows"]], [-9990, -148000, -25050])
+        result, prompts = self.scripted(text, [rows[0], rows[2]])
+        self.assertIn("Строка 3 похожа на пропущенную", prompts[1])
+        self.assertEqual(len(result["notes"]), 1)
+        for line, expected in (
+            ("03.11.2026   Книги   -1 480 ₽", True),
+            ("03.11.2026   Книги   -480", True),
+            ("03.11.2026   Книги   480 руб.", True),
+            ("03.11.2026 10:00   480,00", True),
+            ("01.11.2026 100037  KOFE DOMA", False),
+            ("03.11.2026   Перевод   +7 912 000-11-22", False),
+            ("03.11.2026   Перевод   +79120001122", False),
+            ("Период 01.11.2026 - 30.11.2026", False),
+        ):
+            self.assertEqual(pdftext.has_money(line), expected, line)
+
+    def test_year_from_period(self):
+        """Модель знает, какой год выбрать, если он не напечатан."""
+        text = """
+            Демо Банк   Выписка по счёту
+            Период 15.12.2025 — 14.01.2026
+            30.12   Кафе   -120,00
+        """
+        period = dict(period_start="2025-12-15", period_end="2026-01-14")
+
+        def rows(prompt):
+            year = re.search(r"Период выписки — с (\d{4})", prompt)[1]
+            return [self.line(3, year + "-12-30", "120,00")]
+
+        result, prompts = self.scripted(text, rows, **period)
+        self.assertEqual((len(prompts), result["manifest"]["issues"]), (1, []))
+        self.assertIn("Если год не напечатан", prompts[0])
+        # Период, которого нет в выписке, в запрос не попадает.
+        wrong = dict(period_start="2024-12-15", period_end="2025-01-14")
+        _, prompts = self.scripted(text, [self.line(3, "2025-12-30", "120,00")], **wrong)
+        self.assertNotIn("Период выписки — с", prompts[0])
+
+    def test_prompt_order(self):
+        """Правила и справочник одинаковы для всех фрагментов и стоят до их отличий."""
+        text = "Демо Банк   Выписка по счёту дебетовой карты\n" + "Строка без операций\n" * 150
+        period = "\n01.11.2026   Кафе   -120,00"
+        rows = [self.line(152, "2026-11-01", "120,00")]
+        _, prompts = self.scripted(text + period, rows)
+        self.assertEqual(len(prompts), 3)
+        shared = os.path.commonprefix(prompts)
+        self.assertIn("Справочник продавцов", shared)
+        self.assertNotIn("НАЧАЛО\n", shared)
+
+    def test_wrong_year(self):
+        def year(rows):
+            rows[0]["date"] = "2025-11-02"
+
+        result, prompts = self.wrong(year)
+        self.assertEqual(len(prompts), extract.ATTEMPTS)
+        self.assertIn("Даты нет", result["manifest"]["issues"][0]["message"])
+        self.assertIn("ошиблась", extract.verdict([result]))
+
+        # Год у операций не напечатан, поэтому его проверяет период, а при наличии — дата проводки.
+        def fault(day, period, text="30.12  Кафе  120,00", posted=""):
+            row = dict(date=day, posted_date=posted, time="", amount="120,00")
+            return extract.check(row, [(1, text)], [(1, text)], period)
+
+        winter, whole = ("2025-12-15", "2026-01-14"), ("2026-01-01", "2026-12-31")
+        both = "30.12  02.01  Кафе  120,00"
+        for day, period, rest, ok in (
+            ("2025-12-30", winter, {}, True),
+            ("2026-12-30", winter, {}, False),
+            ("2024-12-30", winter, {}, False),
+            ("2026-12-30", whole, {}, True),
+            ("2025-12-30", whole, {}, False),
+            ("2025-12-30", whole, dict(text=both, posted="2026-01-02"), True),
+            ("2024-12-30", whole, dict(text=both, posted="2025-01-02"), False),
+            # Операция чуть раньше периода и выписка без периода — не ошибка года.
+            ("2025-12-30", ("2026-01-01", "2026-01-31"), {}, True),
+            ("2024-12-30", (), {}, True),
+        ):
+            found = fault(day, period, **rest)
+            self.assertEqual(found, "" if ok else "год операции не подходит к периоду выписки", day)
+        self.assertEqual(pdftext.nearest("2025-02-29", "2024-02-01", "2024-02-29"), "2024-02-29")
+
+    def test_printed_dates(self):
+        for line, day, expected, full in (
+            ("02.11.2026 10:00", "2026-11-02", True, True),
+            ("02.11.2026 10:00", "2025-11-02", False, False),
+            ("02.11.2026", "2020-11-02", False, False),
+            ("02/11/26 10:00", "2026-11-02", True, True),
+            ("02.11.2610:00", "2026-11-02", True, True),
+            ("02.11.26 10:00", "2025-11-02", False, False),
+            ("02.11 10:00", "2025-11-02", True, False),
+            ("02.11-05.11", "2026-11-02", True, False),
+            ("01.11.2026-30.11.2026", "2026-11-30", True, True),
+            ("2026-05-01", "2026-05-01", True, True),
+            ("2026-05-01", "2026-01-05", False, False),
+            ("2 ноября 2026 г.", "2026-11-02", True, True),
+            ("2 ноября 2026 г.", "2025-11-02", False, False),
+            ("2 нояб. 10:00", "2025-11-02", True, False),
+            ("2 ноября 2000,00", "2026-11-02", True, False),
+            ("12.11.2026", "2026-11-02", False, False),
+        ):
+            self.assertEqual(pdftext.has_date(line, day), expected, (line, day))
+            self.assertEqual(pdftext.has_date(line, day, True), full, (line, day))
 
     def test_bad_answer_can_be_repeated(self):
         real = extract.ask

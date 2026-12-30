@@ -3,10 +3,11 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from app import db, extract, ledger, report, trips
+from app import db, extract, insights, ledger, report, trips
 from app.contract import CATEGORIES, parse, reconcile
 from app.importer import Upload, process, rollback
 from app.main import wire
@@ -770,6 +771,203 @@ class Finance(unittest.TestCase):
         self.assertEqual(
             (row["merchant"], row["kind"], row["status"]), ("Поезд", "expense", "confirmed")
         )
+
+    def test_undo_steps(self):
+        ids = self.month()
+        tx = ids["d06"]
+
+        def edit(category):
+            with db.session(True) as c:
+                ledger.edit(c, ledger.Edit(tx=tx, kind="expense", category=category, once=False))
+
+        def undo():
+            with db.session(True) as c:
+                ledger.undo(c, tx)
+
+        def state():
+            t = next(t for t in self.report()["rows"] if t["id"] == tx)
+            return t["kind"], t["category"], t["origin"], t["decision"] is not None
+
+        clean = state()
+        self.assertEqual(clean, ("transfer", "", ledger.BANK, False))
+        first, second = [("expense", name, ledger.OWNER, True) for name in ("Дом", "Подарки")]
+        # Каждая отмена снимает ещё одно решение и не возвращает отменённое.
+        edit("Дом")
+        edit("Подарки")
+        self.assertEqual(state(), second)
+        undo()
+        self.assertEqual(state(), first)
+        undo()
+        self.assertEqual(state(), clean)
+        self.assertRaises(ValueError, undo)
+        # Новая правка между отменами не мешает дойти до начала.
+        edit("Дом")
+        edit("Подарки")
+        undo()
+        edit("Подарки")
+        undo()
+        self.assertEqual(state(), first)
+        undo()
+        self.assertEqual(state(), clean)
+        self.check_expected("month")
+        with db.session() as c:
+            count = c.execute("SELECT count(*) FROM decisions WHERE tx=?", (tx,)).fetchone()[0]
+        self.assertEqual(count, 10)
+
+        # Прежние версии меняли местами последнюю запись. Состояние базы остаётся тем же.
+        def swap():
+            with db.session(True) as c:
+                c.execute(
+                    """INSERT INTO decisions(tx,previous,value,reason) SELECT tx,value,previous,
+                    'Отмена решения' FROM decisions WHERE tx=? ORDER BY id DESC LIMIT 1""",
+                    (tx,),
+                )
+
+        for swaps, expected in ((1, [first, clean]), (2, [second, first, clean])):
+            edit("Дом")
+            edit("Подарки")
+            for _ in range(swaps):
+                swap()
+            for step in expected:
+                self.assertEqual(state(), step)
+                if step != clean:
+                    undo()
+            self.assertRaises(ValueError, undo)
+
+    def test_insights_habits(self):
+        """Дни недели и время суток считаются по покупкам за весь период, а не за последний месяц."""
+        self.month()
+        self.load(upload("suggestions"))
+        with db.session() as c:
+            fact = insights.collect(c, report.Filters())[0]
+        rows = self.report()["rows"]
+        once = report.oneoffs(rows)
+        usual = {r["id"]: r for r in rows if r["kind"] == "expense" and r["id"] not in once}
+        self.assertEqual({r["date"][:7] for r in usual.values()}, {"2026-02", "2026-03"})
+        values = {v["label"]: v for v in fact.values}
+        found = []
+        for n, name in enumerate(insights.WEEK):
+            group = [r for r in usual.values() if date.fromisoformat(r["date"]).weekday() == n]
+            value = values.get(f"{name.capitalize()} · сумма")
+            self.assertEqual(sorted(value["rows"] if value else []), sorted(r["id"] for r in group))
+            if value:
+                self.assertEqual(value["text"], insights.rub(insights.paid(group)))
+                found += value["rows"]
+        self.assertEqual(sorted(found), sorted(usual))
+        timed = [i for v in fact.values if v["label"].startswith("Время суток") for i in v["rows"]]
+        self.assertEqual(set(timed), {i for i, r in usual.items() if r["time"]})
+
+    def test_insights_without_statements(self):
+        """Месяц без выписок — не месяц без расходов, в том числе для модели."""
+
+        def moved(name, days):
+            u = upload(name)
+            for a, b in days:
+                u.transactions = u.transactions.replace(a, b)
+                u.statements = u.statements.replace(a, b)
+            return u
+
+        def collect(**f):
+            with db.session() as c:
+                return insights.collect(c, report.Filters(**f))[0]
+
+        def found(fact, word):
+            return [line for line in fact.lines if word in line]
+
+        self.month()
+        self.load(moved("suggestions", [("2026-03-31", "2026-04-30"), ("2026-03", "2026-04")]))
+        fact = collect()
+        self.assertEqual(found(fact, "→"), [])
+        self.assertEqual(found(fact, "- Март"), ["- Март: выписок нет, расходы неизвестны"])
+        self.assertFalse([v for v in fact.values if "март" in v["label"].lower()])
+        self.assertTrue([v for v in fact.values if "апрель" in v["label"]])
+        # Обзор решает так же.
+        self.assertIsNone(self.report()["comparison"])
+        # Период шире выписок не добавляет пустых месяцев и не делает неполный месяц полным.
+        wide = collect(start="2025-12-01", end="2026-06-30")
+        months = [line for line in wide.lines if "дней в расчёте" in line]
+        self.assertEqual([line.split(":")[0] for line in months], ["- Февраль", "- Апрель"])
+        self.assertEqual(found(wide, "→") + found(wide, "- Январь") + found(wide, "- Май"), [])
+        # С выписками за март сравнение появляется, о неполном покрытии сказано.
+        self.load(upload("suggestions"))
+        fact = collect()
+        self.assertEqual(len(found(fact, "- Сравнение")), 2)
+        self.assertIn(
+            "выписки есть не за все эти дни", found(fact, "- Сравнение февраль → март")[0]
+        )
+        change = {v["label"]: v["text"] for v in fact.values}["февраль → март · изменение"]
+        february = report.matched(
+            [("2026-02-01", "2026-02-28"), ("2026-03-01", "2026-03-31")],
+            None,
+            self.report()["coverage"],
+        )
+        self.assertEqual(february[0], ("2026-02-01", "2026-02-28"))
+        net = {m["start"]: m["net_expenses"] for m in self.report()["months"]}
+        self.assertEqual(change, insights.signed(net["2026-03-01"] - net["2026-02-01"]))
+
+    def test_insights_partial_month(self):
+        """Неполный месяц подписан и в тексте для модели, и в табличке на экране."""
+        self.month()
+        self.load(upload("suggestions"))
+        with db.session() as c:
+            short = insights.collect(c, report.Filters(end="2026-03-10"))[0]
+            full = insights.collect(c, report.Filters())[0]
+        labels = [v["label"] for v in short.values]
+        self.assertIn("Продукты · март (неполный)", labels)
+        self.assertIn("Март (неполный) · расходы", labels)
+        self.assertFalse([x for x in labels if x.endswith("· март")])
+        self.assertIn("март (неполный) {F", short.text)
+        # Такие суммы по-прежнему сравниваются с другими месяцами той же статьи.
+        kinds = dict(zip(labels, short.kinds, strict=True))
+        self.assertEqual(kinds["Продукты · март (неполный)"], kinds["Продукты · февраль"])
+        self.assertIn("Продукты · март", [v["label"] for v in full.values])
+        self.assertNotIn("март (неполный)", full.text)
+
+    def test_insights_savings(self):
+        """Экономия не считается от разовых покупок и необходимых расходов."""
+        self.suggestions()
+        self.rule("Капремонт", kind="expense")
+        rows = self.by_row()
+        large, other = rows["demo_main", 9], rows["demo_wallet", 3]
+        self.assertEqual((large["category"], large["net"]), (other["category"], 90000))
+        with db.session() as c, patch.object(report, "oneoffs", lambda rows: [large["id"]]):
+            fact = insights.collect(c, report.Filters())[0]
+        saving = " · экономия за 30 дней при снижении на 10 %"
+        found = {v["label"]: v for v in fact.values if v["label"].endswith(saving)}
+        value = found[other["category"] + saving]
+        self.assertEqual(value["rows"], [other["id"]])
+        expected = report.ratio(other["net"] * 3, self.report()["days"])
+        self.assertEqual(value["text"], insights.rub(expected))
+        self.assertIn("Жильё и ЖКХ", fact.text)
+        self.assertNotIn("Жильё и ЖКХ" + saving, found)
+        self.assertLessEqual(insights.NEEDED, set(CATEGORIES))
+
+    def test_pseudonym_stays_instead_of_name(self):
+        """В ручном импорте человек записан псевдонимом. Его имя из правила не уходит в модель."""
+        u = upload("suggestions")
+        u.transactions = u.transactions.replace(
+            "Перевод СБП,Перевод получателю,,expense,,,",
+            "Перевод СБП,Получатель,,expense,friend1,,",
+        ).replace("Демо Такси,", "friend2,")
+        u.transactions = u.transactions.replace("Оплата,Поездка,", ",Перевод за поездку,")
+        self.assertEqual([u.transactions.count(name) for name in ("friend1", "friend2")], [1, 1])
+        self.load(u)
+        self.rule("friend1", merchant="Няня Маша", kind="expense", category="Другое")
+        self.rule("friend2", merchant="Сосед Коля")
+        self.rule("ozon ru", merchant="Озон")
+        with db.session() as c:
+            sent = extract.directory(c), insights.collect(c, report.Filters())[0].text
+        for text in sent:
+            for name, secret in (("friend1", "Маша"), ("friend2", "Коля")):
+                self.assertNotIn(secret, text)
+                self.assertIn(name, text)
+            # Новое название магазина по-прежнему передаётся.
+            self.assertIn("Озон", text)
+        rows = {r["source_name"]: r for r in self.report()["rows"]}
+        self.assertEqual(
+            (rows["friend1"]["merchant"], rows["friend1"]["personal"]), ("Няня Маша", True)
+        )
+        self.assertFalse(rows["OZON.RU"]["personal"] or rows["Капремонт"]["personal"])
 
     def test_deposit(self):
         u = upload("month")

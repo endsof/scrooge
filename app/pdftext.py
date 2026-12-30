@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 SPACES = dict.fromkeys(map(ord, "\u00a0\u2007\u2009\u202f\t"), " ")
@@ -51,6 +52,16 @@ def minor(text):
 
 
 MONEY = re.compile(r"(?<![\d.,])\d[\d  ']*[.,]\d{2}(?!\d|[.,]\d)")
+# Сумма без копеек. От кода операции или телефона её отличает валюта либо знак в конце колонки.
+GROUPS = r"(?:\d{1,3}(?:[ ']\d{3})+|\d{1,7})"
+WHOLE = re.compile(
+    rf"(?<![\d.,/]){GROUPS} ?(?:₽|RUB|RUR|руб|р\.)|(?<!\S)[-+−–] ?{GROUPS}(?= {{2}}| *$)"
+)
+
+
+def has_money(line):
+    """Похоже ли что-нибудь в строке на сумму."""
+    return bool(MONEY.search(line) or WHOLE.search(line))
 
 
 def signs(lines):
@@ -69,8 +80,8 @@ def has_amount(line, amount):
     return sign(line, amount) is not None
 
 
-def sign(line, amount):
-    """Знак перед напечатанной суммой, пустая строка без знака, None без суммы."""
+def places(line, amount):
+    """Текст перед каждым местом строки, где напечатана эта сумма."""
     rubles, kopecks = divmod(amount, 100)
     groups = f"{rubles:,}".split(",")
     tail = rf"[.,]{kopecks:02}" if kopecks else r"(?:[.,]00?)?"
@@ -80,18 +91,58 @@ def sign(line, amount):
     for m in re.finditer(rf"(?<![\d.,]){body}{tail}(?!\d|[.,]\d)", line):
         # «1 540,50» не подтверждает 540,50, а «01.03.2026 120,00» подтверждает 120,00.
         if len(groups[0]) < 3 or not re.search(r"(?<![\d:.,/-])\d{1,3}[ ']$", line[: m.start()]):
-            before = line[: m.start()].rstrip()[-1:]
-            return "+" if before == "+" else "-" if before and before in "-−–" else ""
+            yield line[: m.start()]
+
+
+def sign(line, amount):
+    """Знак перед напечатанной суммой, пустая строка без знака, None без суммы."""
+    for before in places(line, amount):
+        mark = before.rstrip()[-1:]
+        return "+" if mark == "+" else "-" if mark and mark in "-−–" else ""
     return None
 
 
-def has_date(line, day):
+def minus(lines, amount):
+    """Есть ли минус у остатка. Два ответа сразу значат, что по тексту этого не решить."""
+    found = set()
+    for text in lines:
+        for before in places(text, amount):
+            mark = before.rstrip()[-1:]
+            dash = bool(mark) and mark in "-−–"
+            # Отдельно стоящее тире бывает и минусом, и знаком препинания.
+            found |= {True, False} if dash and before[-1:] == " " else {dash}
+    return found
+
+
+def has_date(line, day, full=False):
+    """Напечатана ли дата. Если рядом стоит год, он должен совпасть. full — год обязателен."""
     year, month, number = day.split("-")
-    return bool(
-        re.search(
-            rf"(?<!\d){number}[./-]{month}(?!\d)|{year}-{month}-{number}"
-            rf"|(?<!\d)0?{int(number)} (?:{MONTHS[int(month) - 1]})",
-            line,
-            re.I,
-        )
-    )
+    figures = rf"(?<!\d){number}[./-]{month}"
+    words = rf"(?<!\d)0?{int(number)} (?:{MONTHS[int(month) - 1]})"
+    forms = [
+        rf"{year}-{month}-{number}(?!\d)",
+        # Время бывает напечатано вплотную к короткому году.
+        rf"{figures}[./-](?:{year}|{year[2:]}(?!\d(?!\d:)))",
+        rf"{words}[а-яё]*\.? {{0,2}}{year}(?!\d)",
+    ]
+    if not full:
+        forms += [
+            # «2026-05-01» — не 5 января, а «02.11-05.11» — две даты без года.
+            rf"(?<!\d{{4}}[./-]){figures}(?!\d|[./-]\d\d(?:\d\d|(?![./-]?\d)))",
+            rf"{words}(?![а-яё]*\.? {{0,2}}(?:19|20)\d\d(?!\d|[.,]\d))",
+        ]
+    return any(re.search(form, line, re.I) for form in forms)
+
+
+def nearest(day, start, end):
+    """Та же дата с годом, при котором она ближе всего к периоду."""
+    lo, hi = (date.fromisoformat(d).toordinal() for d in (start, end))
+    found = []
+    for year in range(int(start[:4]) - 1, int(end[:4]) + 2):
+        try:
+            n = date.fromisoformat(f"{year:04}{day[4:]}").toordinal()
+        except ValueError:
+            continue
+        found.append((max(lo - n, n - hi, 0), f"{year:04}{day[4:]}"))
+    distance = min(found)[0] if found else 0
+    return day if (distance, day) in found or not found else min(found)[1]

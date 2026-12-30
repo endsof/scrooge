@@ -321,16 +321,114 @@ nav button[aria-current] {
   flex-wrap: wrap;
   gap: 9px;
 }
-.filters select,
-.filters input {
+.filters select {
   width: auto;
   margin: 0;
 }
-.filters label {
+
+/* Выбор периода */
+.period {
+  position: relative;
+}
+.period > button {
   display: flex;
   align-items: center;
+  gap: 9px;
+  width: 100%;
+  white-space: nowrap;
+}
+.period > button svg {
+  color: var(--green);
+}
+.calendar {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(320px, 90vw);
+  padding: 14px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 10px 34px #102f3826;
+}
+.calendar .spread {
+  gap: 2px;
+}
+.calendar .spread b {
+  flex: 1;
+  text-align: center;
+}
+.calendar .spread button {
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+.month {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px 0;
+  margin: 8px 0;
+}
+.month small {
+  padding: 4px 0;
+  font-size: 0.79rem;
+  text-align: center;
+}
+.month button {
+  min-height: 38px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+}
+.month button:not([aria-pressed='true']):hover {
+  background: #edf1f2;
+}
+.month .aside {
+  color: #94a4a6;
+}
+.month [aria-current] {
+  box-shadow: inset 0 0 0 1px #abcbc3;
+}
+.month [aria-pressed='true'] {
+  background: var(--light);
+  border-radius: 0;
+}
+.month .edge {
+  background: var(--dark);
+  border-radius: 9px;
+  color: white;
+}
+.quick {
+  display: flex;
+  flex-wrap: wrap;
   gap: 7px;
-  margin: 0;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.quick button {
+  flex: 1;
+  min-height: 35px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.quick small {
+  flex-basis: 100%;
+}
+dialog .period {
+  margin: 14px 0 8px;
+}
+/* В окне календарь раздвигает форму, иначе его обрежет прокрутка. */
+dialog .calendar {
+  position: static;
+  width: 100%;
+  max-width: 360px;
+  margin-top: 6px;
+  box-shadow: none;
 }
 .switches {
   flex-wrap: wrap;
@@ -1333,6 +1431,9 @@ dialog h3 + p {
   }
   .filters > * {
     flex: 1;
+  }
+  .filters .period {
+    flex-basis: 100%;
   }
   .filters .segments {
     flex-basis: 100%;
