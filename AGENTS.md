@@ -2,7 +2,7 @@
 
 Локальное приложение личных финансов для одного владельца. FastAPI и SQLite, React и TypeScript без библиотек компонентов и графиков. Выписки разбирает и выводы пишет DeepSeek. Интерфейс, документы и комментарии в коде — на русском.
 
-Перед работой прочитай [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): там модули, инварианты, принятые решения и раздел «Как вносить изменения». Правила учёта — в [docs/LEDGER.md](docs/LEDGER.md), экраны — в [docs/UI.md](docs/UI.md), запуск и резервные копии — в [docs/RUN.md](docs/RUN.md). Промпты для моделей лежат в `app/extract.py` и `app/insights.py`. В `docs/NEXT.md` — несделанные задачи, без просьбы за них не берись.
+Перед работой прочитай [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): там модули, данные, инварианты и принятые решения. Правила учёта — в [docs/LEDGER.md](docs/LEDGER.md), экраны — в [docs/UI.md](docs/UI.md), запуск и резервные копии — в [docs/RUN.md](docs/RUN.md). Промпты для моделей лежат в `app/extract.py` и `app/insights.py`. В `docs/NEXT.md` — несделанные задачи, без просьбы за них не берись.
 
 ## Данные владельца
 
@@ -27,6 +27,8 @@
 |---|---|
 | Поле с деньгами в ответе API | Имя в `MONEY` в `app/main.py`, иначе браузер получит число вместо строки. Имена на `_minor` подхватываются сами. Тип — в `web/shared.ts` |
 | Схему базы | Новый файл в `app/migrations`, применённые не правь. Файл делится по `;`, поэтому без триггеров и без `;` в строках и комментариях |
+| Правило учёта или показатель | `docs/LEDGER.md` и ожидаемые числа в `examples/expected.json`, они в копейках |
+| Файлы обмена | Версия в `app/contract.py`, примеры в `examples/`. Строки, загруженные прежними версиями, должны читаться |
 | Список категорий | `CATEGORIES` в `app/contract.py`, `NEEDED` в `app/insights.py` |
 | Файлы, нужные в образе | `.dockerignore` пропускает только перечисленное, затем `COPY` в `Dockerfile` |
 | Список моделей | `MODELS` в `app/deepseek.py`, `Start` в `app/insights.py`, `models` в `web/Extract.tsx` |
