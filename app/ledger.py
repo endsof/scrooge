@@ -27,6 +27,11 @@ TYPES = {
 }
 
 
+# Деньги перешли между картой или счётом и вкладом. Банки пишут это и латиницей.
+DEPOSIT = re.compile(
+    r"\bна вклад\b|\bсо? вклада\b|\b(?:открыти|пополнени|закрыти)\w+ вклада\b"
+    r"|\b(?:karta\W*vklad|vklad\W*karta|карта\W*вклад|вклад\W*карта)\b"
+)
 BANK = "Банковские поля"
 HINT = "Подсказка импорта"
 RULE = "Правило владельца"
@@ -53,6 +58,10 @@ def bank_kind(raw, description, hint):
         return ""
     if "снятие" in raw or "наличн" in raw:
         return "cash"
+    text = raw + " · " + description
+    # Чужой вклад и проценты по своему — не перекладывание собственных денег.
+    if DEPOSIT.search(text) and "процент" not in text and not re.search(r"лицо|телефон", text):
+        return "savings"
     if any(word in raw for word in ("перевод", "сбп", "пополнен")):
         return "card_payment" if hint == "card_payment" else "transfer"
     return ""
@@ -67,6 +76,8 @@ def classify(r):
         kind, origin = hint or "unknown", HINT if hint else BANK
     elif kind == "transfer" and hint in ("savings", "investment"):
         kind, origin = hint, HINT
+    elif (kind, hint) == ("savings", "transfer"):
+        pass  # Вклад — уточнение перевода, а не спор с ним.
     elif kind != "cash" and hint and hint != kind and not {hint, kind} <= TRANSFERS:
         kind = "unknown"
     if not fits(kind, r["amount_minor"]):

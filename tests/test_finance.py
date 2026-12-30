@@ -362,7 +362,28 @@ class Finance(unittest.TestCase):
         self.assertEqual(kind("Перевод СБП", "transfer"), ("transfer", ledger.BANK))
         self.assertEqual(kind("Перевод СБП", "expense")[0], "unknown")
         self.assertEqual(kind("Перевод СБП", "loan_payment")[0], "unknown")
-        self.assertEqual(kind("Перевод на вклад", "savings"), ("savings", ledger.HINT))
+        self.assertEqual(kind("Перевод СБП", "savings"), ("savings", ledger.HINT))
+        # Слова банка о вкладе важнее общей подсказки «перевод», в обе стороны.
+        for raw, text in (
+            ("Перевод на вклад", "x"),
+            ("Перевод с карты", "KARTA-VKLAD RUS. Операция по карте *0000"),
+            ("Перевод с карты", "Перевод с карты на вклад RUS. Операция по карте *0000"),
+            ("Прочие операции", "DEMO ONL@IN VKLAD-KARTA. Операция по карте *0000"),
+            ("Прочее", "Перевод со вклада на карту"),
+            ("", "Пополнение вклада"),
+        ):
+            for hint in ("transfer", "savings", "unknown"):
+                for amount in (-100, 100):
+                    found = kind(raw, hint, amount, text)
+                    self.assertEqual(found, ("savings", ledger.BANK), (raw, text, hint))
+            self.assertEqual(kind(raw, "expense", -100, text)[0], "unknown", text)
+        # Покупка, проценты, наличные и вклад другого человека перекладыванием не считаются.
+        self.assertEqual(kind("Оплата", "expense", -100, "KARTA-VKLAD")[0], "expense")
+        self.assertEqual(kind("Прочее", "income", 100, "Проценты по вкладу на карту")[0], "income")
+        self.assertEqual(kind("Прочее", "income", 100, "Проценты со вклада")[0], "income")
+        self.assertEqual(kind("Выдача наличных", "cash", -100, "Со вклада")[0], "cash")
+        self.assertEqual(kind("Перевод", "transfer", -100, "На вклад ЛИЦО3")[0], "transfer")
+        self.assertEqual(kind("Прочее", "expense", -100, "Кафе Вклад")[0], "expense")
         self.assertEqual(kind("Выдача наличных", "expense")[0], "cash")
         self.assertEqual(kind("Прочее", "refund", 100), ("refund", ledger.HINT))
 
@@ -654,6 +675,25 @@ class Finance(unittest.TestCase):
         row = next(t for t in self.report()["rows"] if t["id"] == ids["d09"])
         self.assertEqual(
             (row["merchant"], row["kind"], row["status"]), ("Поезд", "expense", "confirmed")
+        )
+
+    def test_deposit(self):
+        u = upload("month")
+        before = u.transactions
+        u.transactions = before.replace("Свой кошелёк", "KARTA-VKLAD RUS")
+        self.assertNotEqual(u.transactions, before)
+        self.load(u)
+        report = self.report()
+        rows = [t for t in report["rows"] if t["description"] == "KARTA-VKLAD RUS"]
+        self.assertTrue(rows)
+        for t in rows:
+            self.assertEqual(
+                (t["kind"], t["status"], t["net"], t["candidates"]), ("savings", "proposed", 0, [])
+            )
+        # Вклад не ждёт разбора и не попадает в списания без назначения.
+        waiting = [t for t in report["rows"] if t["status"] == "unresolved" and t["amount"] < 0]
+        self.assertEqual(
+            report["metrics"]["unresolved_outgoing"], -sum(t["amount"] for t in waiting)
         )
 
     def test_own_name_stays_local(self):
