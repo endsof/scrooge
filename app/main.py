@@ -1,0 +1,118 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import db, importer, ledger
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.migrate()
+    yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+
+
+@app.middleware("http")
+async def local(request: Request, call_next):
+    if request.method != "GET" and request.headers.get("x-fin") != "1":
+        return JSONResponse({"detail": "Запрос отклонён"}, 403)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    )
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request, exc):
+    return JSONResponse({"detail": "Проверьте поля и формат запроса"}, 422)
+
+
+@app.exception_handler(ValueError)
+async def error(request, exc):
+    return JSONResponse({"detail": str(exc)}, 400)
+
+
+# Копейки передаём строками, чтобы браузер не терял точность.
+def wire(data):
+    if isinstance(data, list):
+        return [wire(item) for item in data]
+    if isinstance(data, dict):
+        result = {}
+        for k, v in data.items():
+            if k in ("categories", "daily") and isinstance(v, dict):
+                result[k] = {key: str(amount) for key, amount in v.items()}
+            elif type(v) is int and (
+                k.endswith("_minor")
+                or k
+                in {
+                    "amount",
+                    "net",
+                    "delta",
+                    "credits",
+                    "debits",
+                    "gross_purchases",
+                    "refunds",
+                    "net_expenses",
+                    "per_day",
+                    "median_purchase",
+                    "salary",
+                    "loan_payments",
+                    "unresolved_outgoing",
+                }
+            ):
+                result[k] = str(v)
+            else:
+                result[k] = wire(v)
+        return result
+    return data
+
+
+@app.post("/api/preview")
+def preview(upload: importer.Upload):
+    with db.session() as conn:
+        return wire(importer.process(conn, upload))
+
+
+@app.post("/api/confirm")
+def confirm(upload: importer.Upload):
+    with db.session(True) as conn:
+        return wire(importer.process(conn, upload, True))
+
+
+@app.post("/api/report")
+def report(filters: ledger.Filters):
+    with db.session() as conn:
+        return wire(ledger.dashboard(conn, filters))
+
+
+@app.post("/api/edit")
+def edit(change: ledger.Edit):
+    with db.session(True) as conn:
+        ledger.edit(conn, change)
+
+
+@app.post("/api/pair/{tx}/{other}")
+def pair(tx: int, other: int):
+    with db.session(True) as conn:
+        ledger.pair(conn, tx, other)
+
+
+@app.post("/api/{action}/{number}")
+def change(action: str, number: int):
+    actions = {"rollback": importer.rollback, "undo": ledger.undo, "unpair": ledger.unpair}
+    if action not in actions:
+        raise ValueError("Неизвестное действие")
+    with db.session(True) as conn:
+        actions[action](conn, number)
+
+
+app.mount("/", StaticFiles(directory="dist", html=True, check_dir=False))

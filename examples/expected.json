@@ -1,0 +1,24 @@
+{
+  "currency": "RUB",
+  "unit": "minor",
+  "month": {
+    "period": ["2026-02-01", "2026-02-15"],
+    "statements": 3,
+    "unique_transactions": 16,
+    "credits": 10750000,
+    "debits": 2460000,
+    "purchases": 6,
+    "gross_purchases": 660000,
+    "refunds": 50000,
+    "net_expenses": 610000,
+    "median_purchase": 105000,
+    "salary": 10000000,
+    "loan_payments": 700000,
+    "unresolved_outgoing": 400000,
+    "matching_pairs": [["d02", "w01"], ["d05", "c01"]]
+  },
+  "after_identical_reimport": {"new_transactions": 0, "net_expenses": 610000},
+  "after_overlap_only": {"new_transactions": 1, "matched_rows": 2, "unique_transactions": 17, "net_expenses": 670000},
+  "after_confirm_d06_only": {"unique_transactions": 16, "net_expenses": 710000, "unresolved_outgoing": 300000},
+  "after_confirm_d06_and_overlap": {"unique_transactions": 17, "net_expenses": 770000}
+}

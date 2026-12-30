@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "statements": [
+    {
+      "statement_id": "repeat_a",
+      "source_label": "repeat_a.pdf",
+      "account_id": "demo_main",
+      "bank": "Демо Банк",
+      "account_type": "debit",
+      "currency": "RUB",
+      "period_start": "2026-02-11",
+      "period_end": "2026-02-16",
+      "period_basis": "operation",
+      "pages": 1,
+      "exported_rows": 3,
+      "printed_count": 3,
+      "credits_minor": 0,
+      "debits_minor": 330000,
+      "opening_minor": 9120000,
+      "closing_minor": 8790000,
+      "balance_basis": "ledger",
+      "issues": []
+    }
+  ]
+}

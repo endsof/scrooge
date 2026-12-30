@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!app/
+!app/*.py
+!app/migrations/
+!app/migrations/*.sql
+!web/
+!web/*.ts
+!web/*.tsx
+!web/*.css
+!package.json
+!tsconfig.json
+!index.html

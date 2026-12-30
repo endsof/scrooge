@@ -1,0 +1,16 @@
+FROM node:22-alpine AS ui
+WORKDIR /build
+COPY package.json tsconfig.json index.html ./
+COPY web ./web
+RUN npm install --no-audit --no-fund && npm run build
+
+FROM python:3.13-slim
+WORKDIR /opt/fin
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 fin && mkdir /data && chown fin /data
+COPY app/*.py ./app/
+COPY app/migrations/*.sql ./app/migrations/
+COPY --from=ui /build/dist ./dist
+ENV FIN_DB=/data/ledger.sqlite3 PYTHONDONTWRITEBYTECODE=1
+USER fin
+CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--no-access-log"]

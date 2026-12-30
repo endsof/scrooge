@@ -1,0 +1,121 @@
+// Проверка только на новой временной базе. Сервер наследует привязанный сокет.
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
+const folder = await mkdtemp(path.join(os.tmpdir(), 'fin-smoke-'))
+const server = spawn(
+  process.env.PYTHON || 'python',
+  [
+    '-u',
+    '-c',
+    `
+import socket,uvicorn
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1',0))
+    print(sock.getsockname()[1])
+    uvicorn.Server(uvicorn.Config('app.main:app',access_log=False)).run(sockets=[sock])
+`,
+  ],
+  { env: { ...process.env, FIN_DB: path.join(folder, 'test.db') }, stdio: ['ignore', 'pipe', 'inherit'] },
+)
+let browser
+try {
+  const [port] = await once(createInterface({ input: server.stdout }), 'line', {
+    signal: AbortSignal.timeout(10000),
+  })
+  assert.match(port, /^\d+$/)
+  const base = 'http://127.0.0.1:' + port
+  browser = await chromium.launch()
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'ru-RU' })
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  for (let i = 0; i < 60; i++) {
+    if (
+      await fetch(base)
+        .then((r) => r.ok)
+        .catch(() => false)
+    )
+      break
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  await page.goto(base)
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const nav = (name) => page.locator('nav button').filter({ hasText: name }).click()
+  async function width() {
+    assert(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll('dialog[open]')].every((x) => x.scrollWidth <= x.clientWidth + 1),
+      ),
+    )
+  }
+  async function preview(name) {
+    for (const file of ['transactions.csv', 'statements.json']) {
+      await page.getByLabel(file).setInputFiles('examples/' + name + '/' + file)
+    }
+    await click('Проверить файлы')
+    await page.getByText('Сверено', { exact: true }).first().waitFor({ state: 'visible' })
+    await width()
+  }
+  async function total(rubles) {
+    await page.locator('.cards strong').first().waitFor()
+    assert.equal((await page.locator('.cards strong').first().innerText()).replace(/\s/g, ''), rubles + '₽')
+    await width()
+  }
+  await preview('month')
+  await click('Отменить')
+  await preview('month')
+  await click('Подтвердить импорт')
+  await total(6100)
+  await page.locator('.cards button').first().click()
+  await page.locator('.row').first().waitFor()
+  assert.equal(await page.locator('.row').filter({ hasText: 'Кафе, зал 1' }).count(), 2)
+  await width()
+  await nav('На разбор')
+  for (const name of ['Свой кошелёк', 'Погашение своей кредитки']) {
+    await page.locator('.row').filter({ hasText: name }).click()
+    await width()
+    await click('Подтвердить пару')
+    await page.locator('dialog').waitFor({ state: 'detached' })
+  }
+  assert.equal(await page.locator('.row').count(), 2)
+  await page.locator('.row').filter({ hasText: 'Частный перевод' }).click()
+  await page.getByLabel('Назначение').selectOption('expense')
+  await page.getByLabel('Категория', { exact: true }).fill('Проживание')
+  await click('Сохранить')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.reload()
+  await total(7100)
+  await nav('Импорт')
+  await preview('month')
+  await page.getByText('Все документы уже загружены.').waitFor()
+  await preview('overlap')
+  await click('Подтвердить импорт')
+  await total(7700)
+  await page.getByText(/Неполное покрытие/).waitFor()
+  await nav('Импорт')
+  page.once('dialog', (dialog) => dialog.accept())
+  await click('Откатить партию')
+  await page.getByText(/отменена/).waitFor()
+  await nav('Обзор')
+  await total(7100)
+  await page.setViewportSize({ width: 1280, height: 850 })
+  await width()
+  assert.deepEqual(errors, [])
+  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, 1280 px')
+} finally {
+  await browser?.close()
+  if (server.exitCode === null) {
+    const ended = once(server, 'exit')
+    server.kill()
+    await ended
+  }
+  await rm(folder, { recursive: true, force: true })
+}

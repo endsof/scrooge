@@ -1,0 +1,11 @@
+services:
+  dashboard:
+    build: .
+    environment:
+      FIN_DB: ${FIN_DB:-/data/ledger.sqlite3}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ledger:/data
+volumes:
+  ledger:
