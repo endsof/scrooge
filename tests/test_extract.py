@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from app import aliases, db, extract, ledger, pdftext
+from app import aliases, db, extract, ledger, pdftext, report
 from app.importer import Upload, process
 from codex import service
 
@@ -85,7 +85,7 @@ class Extract(unittest.TestCase):
 
     def report(self):
         with db.session() as c:
-            return ledger.dashboard(c, ledger.Filters())
+            return report.dashboard(c, report.Filters())
 
     def test_full_path(self):
         jobs = [self.parse(A), self.parse(B)]

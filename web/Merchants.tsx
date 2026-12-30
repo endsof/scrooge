@@ -203,19 +203,31 @@ export function Merchants({
         <p>Продавцов · {list.length}</p>
         {list.map(([key, g]) => {
           const same = g.categories.size === 1
+          // Названное вручную не меняется правилами, поэтому открываем сами операции.
+          const ruleable = g.rows.find((t) => !t.renamed_from)
           return (
             <button
               key={key}
-              className="row"
-              onClick={() => setOpen({ ...target(g.rows[0]), named: g.rows.some((t) => t.named) })}
+              className="row flat"
+              onClick={() =>
+                ruleable
+                  ? setOpen({ ...target(ruleable), named: g.rows.some((t) => t.named) })
+                  : show(g.rows[0].merchant, (t) => t.merchant_key === key)
+              }
             >
               <span>
                 <b>{g.rows[0].merchant}</b>
                 <small>Операций · {g.rows.length}</small>
               </span>
               <span>{same ? [...g.categories][0] : 'Разные · ' + [...g.categories].join(', ')}</span>
-              <small>{ruled(g) ? 'Есть правило' : g.rows[0].category_from || 'Нужна категория'}</small>
-              <b>{money(String(g.sum))} ↗</b>
+              <small>
+                {!ruleable
+                  ? 'Названо вручную'
+                  : ruled(g)
+                    ? 'Есть правило'
+                    : ruleable.category_from || 'Нужна категория'}
+              </small>
+              <b>{money(String(g.sum))}</b>
             </button>
           )
         })}
@@ -226,7 +238,7 @@ export function Merchants({
         {data.rules.map((r) => (
           <button
             key={r.id}
-            className="row"
+            className="row flat"
             onClick={() =>
               setOpen({ key: r.merchant_key, name: r.merchant || r.title, category: '', named: true })
             }
@@ -236,7 +248,7 @@ export function Merchants({
             </span>
             <span>{about(r)}</span>
             <small>с {date(r.created.slice(0, 10))}</small>
-            <b>Изменить ↗</b>
+            <b>Изменить</b>
           </button>
         ))}
       </section>

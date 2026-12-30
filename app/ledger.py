@@ -3,12 +3,11 @@ import json
 import re
 from collections import defaultdict
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import Field
 
 from . import aliases
-from .contract import CATEGORIES, Date, Hint, Model, Positive, Suggestion, tidy
+from .contract import Hint, Model, Positive, Suggestion, tidy
 
 SPENDING = {"expense", "fee", "interest", "refund"}
 OUT = {"expense", "fee", "interest", "loan_payment"}
@@ -190,6 +189,8 @@ def entries(db, active=None):
         )
         t["merchant_key"] = merchant_key(t["merchant_name"])
         t["merchant"] = aliases.show(t["merchant_name"], known)
+        # Заполнено, если владелец назвал операцию сам. Здесь остаётся прежнее название.
+        t["renamed_from"] = ""
         t["description"] = aliases.show(t["description"], known)
         if category:
             t.update(category=category, category_from=RULE)
@@ -204,10 +205,12 @@ def entries(db, active=None):
     for t in result.values():
         # Отмена правки возвращает операцию под действие правил, а не замораживает их прошлый итог.
         if t["history"] and (value := t["history"][-1]["value"])["origin"] == OWNER:
-            category = value["category"]
-            t.update(value, category=category or t["category"])
+            category, name = value["category"], value.get("name", "")
+            t.update({f: value[f] for f in ("kind", "once", "origin", "status")})
             if category:
-                t["category_from"] = OWNER
+                t.update(category=category, category_from=OWNER)
+            if name:
+                t.update(renamed_from=t["merchant"], merchant=name, merchant_key=merchant_key(name))
     for item in db.execute(
         "SELECT tx,name FROM event_members JOIN events ON event=id WHERE status='included'"
     ):
@@ -287,6 +290,7 @@ class Edit(Model):
     tx: Positive
     kind: Hint
     category: str = Field(max_length=100)
+    name: str = Field(max_length=100, default="")
     once: bool
     reason: str = Field(max_length=300, default="")
 
@@ -304,9 +308,11 @@ def edit(db, change):
     ):
         raise ValueError("Проверьте знак суммы и тип операции")
     previous = {key: t[key] for key in ("kind", "category", "once", "origin", "status")}
+    previous["name"] = t["merchant"] if t["renamed_from"] else ""
     value = dict(
         kind=k,
         category=tidy(change.category),
+        name=" ".join(change.name.split()),
         once=change.once,
         origin=OWNER,
         status="unresolved" if k == "unknown" else "confirmed",
@@ -451,139 +457,3 @@ def save_rule(db, change):
             "INSERT INTO rules(merchant_key,merchant,category,kind) VALUES(?,?,?,?)",
             (key, rule["merchant"], rule["category"], rule["kind"]),
         )
-
-
-def shown_key(key, known):
-    name = next(iter(aliases.labels(key.upper())), "")
-    return known[name]["shown"] if name in known else key
-
-
-class Filters(Model):
-    start: Date | None = None
-    end: Date | None = None
-    account: str = ""
-    without_once: bool = False
-    without_events: bool = False
-
-
-def ratio(amount, count):
-    if not count:
-        return None
-    return int((Decimal(amount) / count).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-
-
-def summary(rows, days):
-    payments = sorted(-r["amount"] for r in rows if r["kind"] == "expense")
-    n = len(payments)
-    net = sum(r["net"] for r in rows)
-
-    def total(kind):
-        return sum(r["amount"] for r in rows if r["kind"] == kind)
-
-    return dict(
-        unique_transactions=len(rows),
-        credits=sum(max(0, r["amount"]) for r in rows),
-        debits=sum(max(0, -r["amount"]) for r in rows),
-        purchases=n,
-        gross_purchases=sum(payments),
-        refunds=total("refund"),
-        net_expenses=net,
-        per_day=ratio(net, days),
-        median_purchase=ratio(payments[(n - 1) // 2] + payments[n // 2], 2) if n else None,
-        salary=sum(
-            r["amount"]
-            for r in rows
-            if r["kind"] == "income" and classify(r["sources"][0]["row"]) == ("income", BANK)
-        ),
-        loan_payments=-total("loan_payment"),
-        by_hint=sum(r["net"] for r in rows if r["origin"] == HINT),
-        unresolved_outgoing=sum(
-            -r["amount"] for r in rows if r["status"] == "unresolved" and r["amount"] < 0
-        ),
-    )
-
-
-def dashboard(db, f):
-    batches = []
-    coverage = defaultdict(list)
-    for b in db.execute("SELECT * FROM batches ORDER BY id DESC"):
-        docs = [
-            json.loads(r[0])
-            for r in db.execute("SELECT report FROM statements WHERE batch=?", (b["id"],))
-        ]
-        batches.append(
-            dict(
-                id=b["id"],
-                created=b["created"],
-                rolled_back=b["rolled_back"],
-                reason=b["reason"],
-                documents=docs,
-            )
-        )
-        if not b["rolled_back"]:
-            for doc in docs:
-                coverage[doc["account"]].append([doc["start"], doc["end"], doc["status"]])
-    rows = entries(db)
-    bounds = [d for group in coverage.values() for interval in group for d in interval[:2]] + [
-        t["date"] for t in rows.values()
-    ]
-    start = f.start or min(bounds, default=f.end)
-    end = f.end or max(bounds, default=f.start)
-    if start and end and start > end and not (f.start and f.end):
-        start = end = f.start or f.end
-    if start and end and start > end:
-        raise ValueError("Проверьте границы периода")
-    days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1 if start and end else 0
-    covered = {}
-    for account, group in coverage.items():
-        cursor = date.fromisoformat(start).toordinal()
-        stop = date.fromisoformat(end).toordinal()
-        count = 0
-        for a, b, _ in sorted(group):
-            lo = max(cursor, date.fromisoformat(a).toordinal())
-            hi = min(stop, date.fromisoformat(b).toordinal())
-            if hi >= lo:
-                count += hi - lo + 1
-                cursor = hi + 1
-        covered[account] = count
-    selected = []
-    categories = defaultdict(int)
-    daily = defaultdict(int)
-    for t in rows.values():
-        t["selected"] = (not f.account or t["account"] == f.account) and start <= t["date"] <= end
-        t["excluded"] = (f.without_once and t["once"]) or (f.without_events and bool(t["events"]))
-        if t["selected"] and not t["excluded"]:
-            selected.append(t)
-            if t["net"]:
-                categories[t["category"] or "Без категории"] += t["net"]
-                daily[t["date"]] += t["net"]
-    return dict(
-        period=[start, end],
-        days=days,
-        coverage=coverage,
-        covered=covered,
-        batches=batches,
-        rows=list(rows.values()),
-        clear_pairs=clear_pairs(rows),
-        aliases=[
-            dict(
-                name=name,
-                kind=r["kind"],
-                shown=r["shown"],
-                own=bool(r["own"]),
-                account=r["account"],
-            )
-            for name, r in aliases.load(db).items()
-        ],
-        rules=[
-            {f: r[f] for f in ("id", "merchant_key", "merchant", "category", "kind", "created")}
-            | {"title": shown_key(r["merchant_key"], aliases.load(db))}
-            for r in rules(db).values()
-        ],
-        known_categories=sorted(
-            set(CATEGORIES) | {t["category"] for t in rows.values() if t["category"]}
-        ),
-        metrics=summary(selected, days),
-        categories=categories,
-        daily=daily,
-    )

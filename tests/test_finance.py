@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import db, ledger
+from app import db, extract, ledger, report
 from app.contract import CATEGORIES, parse, reconcile
 from app.importer import Upload, process, rollback
+from app.main import wire
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
 EXPECTED = json.loads((ROOT / "expected.json").read_text(encoding="utf8"))
@@ -50,7 +51,10 @@ class Finance(unittest.TestCase):
 
     def report(self, **f):
         with db.session() as c:
-            return ledger.dashboard(c, ledger.Filters(**f))
+            return report.dashboard(c, report.Filters(**f))
+
+    def category(self, name):
+        return {c["name"]: c["net"] for c in self.report()["categories"]}[name]
 
     def ids(self):
         return {r["sources"][0]["row"]["bank_tx_id"]: r["id"] for r in self.report()["rows"]}
@@ -124,7 +128,7 @@ class Finance(unittest.TestCase):
             self.assertRaises(ValueError, rollback, c, 1)
             rollback(c, 2)
         self.check_expected("after_confirm_d06_only")
-        self.assertEqual(self.report()["categories"]["Проживание"], 250000)
+        self.assertEqual(self.category("Проживание"), 250000)
         self.assertEqual(self.load(upload("overlap"))["new_transactions"], 1)
 
     def test_atomic_failure_and_stale_preview(self):
@@ -231,7 +235,7 @@ class Finance(unittest.TestCase):
         self.assertIsNone(m["median_purchase"])
         self.spend(ids["d08"], True)
         self.assertEqual(self.report()["metrics"]["net_expenses"], 910000)
-        self.assertEqual(self.report(without_once=True)["metrics"]["net_expenses"], 610000)
+        self.assertEqual(self.report(without=[ids["d08"]])["metrics"]["net_expenses"], 610000)
         with db.session(True) as c:
             ledger.undo(c, ids["d08"])
             for name in ("Отдых", "Дорога"):
@@ -288,8 +292,8 @@ class Finance(unittest.TestCase):
                 ledger.Edit(tx=ids["w01"], kind="expense", category="", once=False),
             )
         self.assertEqual(self.report(account="demo_wallet")["metrics"]["net_expenses"], 70000)
-        self.assertEqual(ledger.ratio(3, 2), 2)
-        self.assertEqual(ledger.ratio(-3, 2), -2)
+        self.assertEqual(report.ratio(3, 2), 2)
+        self.assertEqual(report.ratio(-3, 2), -2)
 
     def test_repeated_statement_in_one_batch(self):
         u = upload()
@@ -438,11 +442,11 @@ class Finance(unittest.TestCase):
         self.check_expected("suggestions_after_pairs")
         self.rule("Капремонт", kind="expense")
         self.check_expected("suggestions_after_rule")
-        self.assertEqual(self.report()["categories"]["Жильё и ЖКХ"], 500000)
+        self.assertEqual(self.category("Жильё и ЖКХ"), 500000)
         # Возврат не становится покупкой, а категория действует на обе стороны.
         plan = self.rule("продукты 24", kind="expense", category="Дом и ремонт")
         self.assertEqual(plan["delta"], 0)
-        self.assertEqual(self.report()["categories"]["Дом и ремонт"], 85050)
+        self.assertEqual(self.category("Дом и ремонт"), 85050)
         # Назначение нельзя распространить на безымянные переводы.
         plan = self.rule("Перевод получателю", save=False, kind="expense")
         self.assertEqual((plan["changes"], plan["delta"]), ([], 0))
@@ -497,6 +501,229 @@ class Finance(unittest.TestCase):
         with db.session(True) as c:
             rollback(c, 2)
         self.assertEqual(len(self.report()["rules"]), 1)
+
+    def overview(self, data):
+        return {
+            "average_purchase": data["metrics"]["average_purchase"],
+            "days_with_purchases": data["metrics"]["days_with_purchases"],
+            "weeks": [[w["start"], w["end"], w["net"]] for w in data["series"]["week"]],
+            "months": [list(m.values()) for m in data["months"]],
+            "merchants": [[m["name"], m["count"], m["gross"]] for m in data["merchants"]],
+            "loans": [[p["kind"], p["count"], p["total"]] for p in data["loans"]],
+        }
+
+    def test_overview(self):
+        self.load(upload())
+        expected = EXPECTED["month_overview"]
+        data = self.report()
+        for key, value in self.overview(data).items():
+            self.assertEqual(value, expected[key], key)
+        # Все разрезы складываются в один и тот же итог.
+        net = data["metrics"]["net_expenses"]
+        for grain, items in data["series"].items():
+            self.assertEqual(sum(i["net"] for i in items), net, grain)
+        self.assertEqual(sum(c["net"] for c in data["categories"]), net)
+        self.assertEqual(sum(c["total"] for c in data["matrix"]), net)
+        self.assertEqual(sum(m["gross"] for m in data["merchants"]), 660000)
+        self.assertEqual([c["share"] for c in data["categories"]], [1000])
+        self.assertIsNone(data["comparison"])
+        # Даты не меняют таблицы по месяцам, счёт меняет.
+        part = self.report(start="2026-02-08", end="2026-02-14")
+        self.assertEqual([len(part["series"][g]) for g in ("day", "week", "month")], [7, 1, 1])
+        self.assertEqual(part["metrics"]["net_expenses"], 320000)
+        self.assertEqual(part["months"], data["months"])
+        one = self.report(account=data["rows"][0]["account"])
+        self.assertLess(one["months"][0]["purchases"], 6)
+        # Своя кредитка уходит из таблицы кредитов после подтверждения пары.
+        ids = self.ids()
+        with db.session(True) as c:
+            ledger.pair(c, ids["d05"], ids["c01"])
+        self.assertEqual(self.overview(self.report())["loans"], expected["loans_after_pairs"])
+
+    def test_months(self):
+        self.month()
+        self.load(upload("suggestions"))
+        expected = EXPECTED["month_and_suggestions"]
+        data = self.report()
+        found = data["comparison"]
+        self.assertEqual([list(m.values()) for m in data["months"]], expected["months"])
+        self.assertEqual(
+            (found["change"], found["percent"]), (expected["change"], expected["percent"])
+        )
+        for side in ("up", "down"):
+            moves = [[m["name"], m["was"], m["now"]] for m in found[side]]
+            self.assertEqual(moves, expected[side])
+        # Выписки есть не за все дни обоих месяцев, об этом сказано.
+        self.assertEqual(found["gaps"], sorted(data["coverage"]))
+        # Для первого месяца сравнения нет, хотя следующий загружен.
+        first = self.report(start="2026-02-01", end="2026-02-28")
+        self.assertIsNone(first["comparison"])
+        self.assertEqual(first["months"], data["months"])
+        sent = wire(data)
+        self.assertEqual(sent["matrix"][0]["cells"], ["610000", "0"])
+        self.assertEqual(sent["months"][0]["days"], 28)
+        self.assertEqual(sent["comparison"]["change"], "-276950")
+
+    def test_empty_overview(self):
+        empty = self.report()
+        self.assertEqual((empty["months"], empty["series"], empty["comparison"]), ([], {}, None))
+        self.month()
+        data = self.report(start="2030-01-01", end="2030-01-02")
+        self.assertEqual((data["categories"], data["merchants"]), ([], []))
+        self.assertEqual([d["net"] for d in data["series"]["day"]], [0, 0])
+        self.assertIsNone(data["metrics"]["average_purchase"])
+        # Слишком длинный ряд не строится по дням, крайняя дата календаря не ломает отчёт.
+        long = self.report(start="0001-01-01", end="9999-12-31")
+        self.assertEqual(long["series"], {"day": [], "week": [], "month": []})
+
+    def test_periods(self):
+        def compare(start, end, chosen=None):
+            cuts = report.spans(start, end, "month")
+            found = report.comparable(cuts, chosen or cuts[-1])
+            return found and [d for period in found for d in period]
+
+        weeks = report.spans("2025-12-24", "2026-01-08", "week")
+        self.assertEqual([w[0] for w in weeks], ["2025-12-24", "2025-12-31", "2026-01-07"])
+        self.assertEqual(weeks[-1][1], "2026-01-08")
+        # Неполный месяц сравнивается с теми же числами, полный — с месяцем целиком.
+        self.assertEqual(
+            compare("2025-11-01", "2025-12-30"),
+            ["2025-11-01", "2025-11-30", "2025-12-01", "2025-12-30"],
+        )
+        self.assertEqual(
+            compare("2025-12-01", "2026-01-10"),
+            ["2025-12-01", "2025-12-10", "2026-01-01", "2026-01-10"],
+        )
+        self.assertEqual(
+            compare("2024-02-01", "2024-03-30"),
+            ["2024-02-01", "2024-02-29", "2024-03-01", "2024-03-29"],
+        )
+        self.assertEqual(
+            compare("2024-02-01", "2024-03-31"),
+            ["2024-02-01", "2024-02-29", "2024-03-01", "2024-03-31"],
+        )
+        self.assertIsNone(compare("2025-09-30", "2025-10-31"))
+        self.assertEqual(
+            compare("2025-09-01", "2025-11-05", ("2025-10-01", "2025-10-31")),
+            ["2025-09-01", "2025-09-30", "2025-10-01", "2025-10-31"],
+        )
+
+    def test_own_name(self):
+        ids = self.month()
+
+        def name(tx, text, category="Маркетплейсы и техника"):
+            with db.session(True) as c:
+                ledger.edit(
+                    c, ledger.Edit(tx=tx, kind="expense", category=category, name=text, once=False)
+                )
+            return next(t for t in self.report()["rows"] if t["id"] == tx)
+
+        cash = name(ids["d08"], "  Новый   телефон ")
+        self.assertEqual(
+            (cash["merchant"], cash["renamed_from"], cash["description"], cash["category"]),
+            ("Новый телефон", "Банкомат", "Банкомат", "Маркетплейсы и техника"),
+        )
+        sellers = {m["name"]: m["gross"] for m in self.report()["merchants"]}
+        self.assertEqual(sellers["Новый телефон"], 300000)
+        # Одинаковые названия объединяются, строка выписки остаётся прежней.
+        name(ids["d09"], "новый телефон")
+        sellers = {m["key"]: (m["count"], m["gross"]) for m in self.report()["merchants"]}
+        self.assertEqual(sellers["новый телефон"], (2, 450000))
+        self.assertEqual(cash["sources"][0]["row"]["description"], "Банкомат")
+        # Правило прежнего названия вручную названную операцию не меняет.
+        with db.session(True) as c:
+            rule = ledger.Rule(merchant_key="Банкомат", merchant="Наличные", category="Другое")
+            rule.token = ledger.plan(c, rule)["token"]
+            ledger.save_rule(c, rule)
+        # Отмена возвращает прежнее название владельца, пустое поле — название по правилу.
+        self.assertEqual(name(ids["d08"], "Планшет")["merchant"], "Планшет")
+        with db.session(True) as c:
+            ledger.undo(c, ids["d08"])
+        row = next(t for t in self.report()["rows"] if t["id"] == ids["d08"])
+        self.assertEqual((row["merchant"], row["renamed_from"]), ("Новый телефон", "Наличные"))
+        self.assertEqual(name(ids["d08"], "")["merchant"], "Наличные")
+        # Отмена единственного решения возвращает операцию к выписке.
+        with db.session(True) as c:
+            ledger.undo(c, ids["d09"])
+        row = next(t for t in self.report()["rows"] if t["id"] == ids["d09"])
+        self.assertEqual((row["merchant"], row["renamed_from"], row["category"]), ("Поезд", "", ""))
+        # Решения прежних версий читаются без названия.
+        name(ids["d09"], "Поездка")
+        with db.session(True) as c:
+            c.execute("UPDATE decisions SET value=json_remove(value,'$.name')")
+        row = next(t for t in self.report()["rows"] if t["id"] == ids["d09"])
+        self.assertEqual(
+            (row["merchant"], row["kind"], row["status"]), ("Поезд", "expense", "confirmed")
+        )
+
+    def test_own_name_stays_local(self):
+        self.suggestions()
+        row = self.by_row()["demo_main", 2]
+        with db.session(True) as c:
+            self.assertIn("Продукты 24", extract.directory(c))
+            for t in ledger.entries(c).values():
+                if t["merchant"] == "Продукты 24":
+                    change = dict(tx=t["id"], kind=t["kind"], category="Продукты", once=False)
+                    ledger.edit(c, ledger.Edit(name="Подарок маме", **change))
+            text = extract.directory(c)
+        self.assertEqual(self.by_row()["demo_main", 2]["merchant"], "Подарок маме")
+        self.assertEqual(row["merchant"], "Продукты 24")
+        self.assertNotIn("Подарок", text)
+        self.assertNotIn("Продукты 24", text)
+
+    def test_oneoffs(self):
+        def paid(tx, amount, key, once=False, kind="expense"):
+            return dict(
+                id=tx,
+                amount=-amount,
+                net=amount,
+                merchant_key=key,
+                once=once,
+                kind=kind,
+                date="2025-10-01",
+                status="confirmed",
+                origin="",
+            )
+
+        usual = [paid(n, 1000, "кафе") for n in range(1, 20)]
+        rows = usual + [
+            paid(20, 10000, "телефон"),
+            paid(21, 9999, "чуть меньше"),
+            paid(22, 50000, "аренда"),
+            paid(23, 50000, "аренда"),
+            paid(24, 90000, "перевод", kind="transfer"),
+            paid(25, 700, "отмечено", once=True),
+        ]
+        # Повторные крупные платежи и переводы не предлагаются, отметка владельца действует всегда.
+        self.assertEqual(report.oneoffs(rows), [20, 25])
+        many = usual + [paid(n, 10000 + n, str(n)) for n in range(30, 40)]
+        self.assertEqual(report.oneoffs(many), [39, 38, 37, 36, 35])
+        self.assertEqual(report.oneoffs([]), [])
+
+    def test_recurring(self):
+        def paid(day, amount=-55501, key="дом", kind="expense"):
+            return dict(date=day, amount=amount, merchant_key=key, merchant=key, kind=kind)
+
+        rows = [paid(f"2025-{month}-07") for month in (10, 11, 12)]
+        rows += [paid("2025-10-07", -20000, "такси")] * 3
+        rows += [paid(f"2025-10-0{n}", -100 - n, "кафе") for n in range(1, 5)]
+        rows += [paid(f"2025-10-0{n}", 700, "возврат", "refund") for n in range(1, 5)]
+        found = report.recurring(rows)
+        self.assertEqual([(r["name"], r["count"], r["total"]) for r in found], [("дом", 3, 166503)])
+        self.assertEqual(found[0]["dates"], ["2025-10-07", "2025-11-07", "2025-12-07"])
+
+    def test_comparison_without_base(self):
+        """Отрицательная или нулевая база не даёт процентов."""
+        row = dict(date="2025-12-05", net=500, category="Дом")
+        cuts = report.spans("2025-11-01", "2025-12-31", "month")
+        for net in (0, -300):
+            rows = [row, dict(row, date="2025-11-05", net=net)]
+            found = report.comparison(rows, cuts, None, {"a": [["2025-11-01", "2025-12-31", ""]]})
+            self.assertEqual((found["percent"], found["change"]), (None, 500 - net))
+        # Месяц без выписок — это не месяц без расходов.
+        only = {"a": [["2025-12-01", "2025-12-31", ""]]}
+        self.assertIsNone(report.comparison(rows, cuts, None, only))
+        self.assertFalse(report.loaded(only, "2025-11-01", "2025-11-30"))
 
     def test_upgrade_from_first_version(self):
         old = self.root / "old.db"

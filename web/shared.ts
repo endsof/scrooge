@@ -66,6 +66,7 @@ export type Entry = {
   category_from: string
   merchant: string
   merchant_key: string
+  renamed_from: string
   rule_keys: string[]
   named: boolean
   city: string
@@ -77,7 +78,11 @@ export type Entry = {
   excluded: boolean
   sources: Source[]
   candidates: number[]
-  history: { at: string; reason: string; value: { kind: string; category: string; once: boolean } }[]
+  history: {
+    at: string
+    reason: string
+    value: { kind: string; category: string; name?: string; once: boolean }
+  }[]
 }
 export type Question = {
   key: string
@@ -105,6 +110,25 @@ export type Doc = {
   questions: Question[]
   matches: { position: number; tx: number }[]
 }
+export type Move = { name: string; was: string; now: string; change: string }
+type Span = { start: string; end: string; net: string }
+export type Month = {
+  start: string
+  end: string
+  days: number
+  loaded: boolean
+  purchases: number
+  net_expenses: string
+  per_day: string
+}
+export type Grain = 'day' | 'week' | 'month'
+// range показывает строки за свой период вместо выбранного в фильтре.
+export type Selection = {
+  title: string
+  test: (t: Entry) => boolean
+  metric?: keyof Report['metrics']
+  range?: [string, string]
+}
 export type Report = {
   period: [string | null, string | null]
   days: number
@@ -115,6 +139,7 @@ export type Report = {
     | 'net_expenses'
     | 'per_day'
     | 'median_purchase'
+    | 'average_purchase'
     | 'refunds'
     | 'credits'
     | 'debits'
@@ -122,9 +147,25 @@ export type Report = {
     | 'by_hint'
     | 'unresolved_outgoing',
     string | null
-  > & { purchases: number }
-  categories: Record<string, string>
-  daily: Record<string, string>
+  > & { purchases: number; days_with_purchases: number }
+  categories: { name: string; net: string; gross: string; share: number | null }[]
+  leaders: string[]
+  series: Partial<Record<Grain, Span[]>>
+  merchants: { key: string; name: string; count: number; gross: string }[]
+  months: Month[]
+  matrix: { name: string; cells: string[]; total: string }[]
+  comparison: {
+    before: Span
+    after: Span
+    change: string
+    percent: number | null
+    up: Move[]
+    down: Move[]
+    gaps: string[]
+  } | null
+  oneoffs: number[]
+  recurring: { key: string; name: string; amount: string; count: number; dates: string[]; total: string }[]
+  loans: { bank: string; kind: string; count: number; cells: string[]; total: string }[]
   clear_pairs: { a: number; b: number; gap: number | null; sure: boolean; why: string }[]
   aliases: Alias[]
   rules: Rule[]
@@ -161,7 +202,49 @@ export function money(value: string | null, exact = true) {
   )
 }
 export const date = (v: string) => v.split('-').reverse().join('.')
+const names = (options: Intl.DateTimeFormatOptions) =>
+  Array.from(
+    { length: 12 },
+    (_, i) =>
+      new Intl.DateTimeFormat('ru-RU', { ...options, timeZone: 'UTC' })
+        .formatToParts(Date.UTC(2024, i, 1))
+        .find((p) => p.type === 'month')!.value,
+  )
+const long = names({ month: 'long' })
+const short = long.map((name) => name.slice(0, 3))
+// Рядом с числом месяц стоит в другой форме: май, но 7 мая.
+const dated = names({ day: 'numeric', month: 'long' }).map((name) => name.slice(0, 3))
+export const day = (v: string) => Number(v.slice(8)) + ' ' + dated[Number(v.slice(5, 7)) - 1]
+export function range(a: string, b: string) {
+  const year = a.slice(0, 4) === b.slice(0, 4) ? '' : ' ' + a.slice(0, 4)
+  if (a === b) return day(a)
+  return (a.slice(0, 7) === b.slice(0, 7) ? String(Number(a.slice(8))) : day(a) + year) + '–' + day(b)
+}
+// Год нужен в подписи, только если месяцы из разных лет.
+export function month(v: string, all: { start: string }[], full = false) {
+  const name = (full ? long : short)[Number(v.slice(5, 7)) - 1]
+  const years = new Set(all.map((m) => m.start.slice(0, 4))).size > 1
+  return name[0].toUpperCase() + name.slice(1) + (years ? ' ' + v.slice(0, 4) : '')
+}
+const rules = new Intl.PluralRules('ru')
+// Формы для 1, 2 и 5.
+export function plural(n: number, one: string, few: string, many: string) {
+  const form = rules.select(n)
+  return n.toLocaleString('ru-RU') + ' ' + (form === 'one' ? one : form === 'few' ? few : many)
+}
+export const percent = (v: number) => Math.floor(v / 10) + ',' + (v % 10) + '%'
+// Ровные отметки оси. Числа нужны только для рисования, суммы остаются в копейках.
+export function ticks(low: number, high: number) {
+  const rough = Math.max((high - low) / 4, 1)
+  const power = 10 ** Math.floor(Math.log10(rough))
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * power).find((s) => s >= rough * 0.999)!
+  const first = Math.floor(low / step)
+  const last = Math.max(Math.ceil(high / step), first + 1)
+  return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step)
+}
 export const category = (t: Entry) => t.category || 'Без категории'
+// Название счёта часто уже начинается с банка.
+export const place = (t: Entry) => (t.account.startsWith(t.bank) ? '' : t.bank + ' · ') + t.account
 export const included = (t: Entry) => t.net !== '0'
 export function explanation(t: Entry) {
   if (t.excluded) return 'Исключено фильтром сравнения'
@@ -177,6 +260,7 @@ export function directory(data: Report) {
   for (const t of data.rows)
     if (
       t.named &&
+      !t.renamed_from &&
       (included(t) || t.kind === 'loan_payment') &&
       !/^(лицо|счет|телефон|номер)\d+$/.test(t.merchant_key)
     )

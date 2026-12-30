@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Import } from './Import'
+import { Icon, Overview, Segments } from './Overview'
 import { Merchants, RuleForm, target } from './Merchants'
 import { Pairs } from './Pairs'
 import {
@@ -8,121 +9,23 @@ import {
   api,
   category,
   date,
+  day,
   download,
   explanation,
   included,
   kinds,
   money,
+  month,
+  place,
+  plural,
+  range,
   reveal,
   statuses,
   type Report,
   type Entry,
+  type Selection,
 } from './shared'
 import './style.css'
-
-type Selection = { title: string; test: (t: Entry) => boolean; metric?: keyof Report['metrics'] }
-type Show = (item: Selection) => void
-const purchase = (t: Entry) => t.kind === 'expense'
-function Overview({ data, show }: { data: Report; show: Show }) {
-  const m = data.metrics
-  const cards: [string, Exclude<keyof Report['metrics'], 'purchases'>, (t: Entry) => boolean, string][] = [
-    ['Расходы после возвратов', 'net_expenses', included, 'За выбранный период'],
-    ['В день', 'per_day', included, 'Календарных дней · ' + data.days],
-    ['Медианный чек', 'median_purchase', purchase, 'Покупок · ' + m.purchases],
-    ['Возвраты', 'refunds', (t) => t.kind === 'refund', 'Уже вычтены'],
-  ]
-  function chart(title: string, values: Record<string, string>, daily = false) {
-    const pairs = Object.entries(values)
-    pairs.sort(([a, x], [b, y]) =>
-      daily ? a.localeCompare(b) : BigInt(x) > BigInt(y) ? -1 : BigInt(x) < BigInt(y) ? 1 : 0,
-    )
-    const max = pairs.reduce((v, [, x]) => (abs(BigInt(x)) > v ? abs(BigInt(x)) : v), 1n)
-    return (
-      <section>
-        <h2>{title}</h2>
-        <small>После возвратов{daily ? ' · дни с операциями' : ''}</small>
-        {!pairs.length && <p>Нет расходов за период</p>}
-        <div className="bars">
-          {pairs.map(([label, x]) => (
-            <button
-              key={label}
-              onClick={() =>
-                show({
-                  title: daily ? date(label) : label,
-                  test: (t) => included(t) && (daily ? t.date : category(t)) === label,
-                })
-              }
-            >
-              <div className="spread">
-                <span>{daily ? date(label) : label}</span>
-                <b>{money(x)}</b>
-              </div>
-              <div className="track">
-                <div
-                  style={{
-                    width: String((abs(BigInt(x)) * 100n) / max) + '%',
-                    background: BigInt(x) < 0n ? '#E7A24D' : daily ? '#7494CF' : '#138673',
-                  }}
-                />
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-    )
-  }
-  return (
-    <>
-      <div className="cards">
-        {cards.map(([title, key, test, subtitle]) => (
-          <button key={key} onClick={() => show({ title, test, metric: key })}>
-            {title}
-            <strong>{money(m[key], false)}</strong>
-            <small>{subtitle} ↗</small>
-          </button>
-        ))}
-      </div>
-      <div className="two">
-        {chart('Категории', data.categories)}
-        {chart('Динамика по дням', data.daily, true)}
-      </div>
-      <section>
-        <h2>Обороты выборки</h2>
-        <div className="spread">
-          <button onClick={() => show({ title: 'Все списания', test: (t) => BigInt(t.amount) < 0n })}>
-            Списания · {money(m.debits)} ↗
-          </button>
-          <button onClick={() => show({ title: 'Все зачисления', test: (t) => BigInt(t.amount) > 0n })}>
-            Зачисления · {money(m.credits)} ↗
-          </button>
-          <button onClick={() => show({ title: 'Покупки', test: purchase })}>
-            Покупки · {money(m.gross_purchases)} ↗
-          </button>
-          <button
-            onClick={() =>
-              show({
-                title: 'На разбор · списания',
-                test: (t) => t.status === 'unresolved' && BigInt(t.amount) < 0n,
-              })
-            }
-          >
-            Неясные списания · {money(m.unresolved_outgoing)} ↗
-          </button>
-          <button
-            onClick={() =>
-              show({
-                title: 'Расходы по подсказке импорта',
-                test: (t) => t.origin === 'Подсказка импорта' && included(t),
-              })
-            }
-          >
-            По подсказке импорта · {money(m.by_hint)} ↗
-          </button>
-        </div>
-      </section>
-    </>
-  )
-}
 
 function Detail({
   t,
@@ -144,6 +47,8 @@ function Detail({
   }, [])
   const [kind, setKind] = useState(t.kind)
   const [cat, setCat] = useState(t.category)
+  const [name, setName] = useState(t.merchant)
+  const given = t.renamed_from || t.merchant
   const [once, setOnce] = useState(t.once)
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
@@ -230,6 +135,15 @@ function Detail({
           <article>
             <h2>Только эта операция</h2>
             <p>Сохранение подтверждает назначение. Чтобы оставить вопрос открытым, выберите «Уточнить».</p>
+            <label>
+              Название платежа
+              <input
+                value={name}
+                maxLength={100}
+                placeholder={given}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
             <div className="two">
               <label>
                 Назначение
@@ -259,7 +173,15 @@ function Detail({
             <button
               className="primary"
               onClick={() =>
-                act('edit', { tx: t.id, kind, category: cat, once: kind === 'expense' && once, reason })
+                act('edit', {
+                  tx: t.id,
+                  kind,
+                  category: cat,
+                  // Пустое или прежнее название возвращает то, что дали выписка и правила.
+                  name: name.trim() === given ? '' : name.trim(),
+                  once: kind === 'expense' && once,
+                  reason,
+                })
               }
             >
               Сохранить
@@ -269,7 +191,7 @@ function Detail({
         )}
       </fieldset>
       {error && <p role="alert">{error}</p>}
-      {!t.pair && (t.named || included(t)) && (
+      {!t.pair && !t.renamed_from && (t.named || included(t)) && (
         <RuleForm
           item={target(t)}
           data={data}
@@ -284,8 +206,8 @@ function Detail({
           <summary>История решений</summary>
           {t.history.map((h, i) => (
             <p key={i}>
-              {h.at} UTC · {h.reason} · {kinds[h.value.kind]} · {h.value.category}{' '}
-              {h.value.once && '· разовая'}
+              {h.at} UTC · {h.reason} · {h.value.name && '«' + h.value.name + '» · '}
+              {kinds[h.value.kind]} · {h.value.category} {h.value.once && '· разовая'}
             </p>
           ))}
         </details>
@@ -294,9 +216,55 @@ function Detail({
   )
 }
 
+function Help({ close }: { close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  return (
+    <dialog ref={ref} onCancel={close} aria-label="Как считали расходы">
+      <div className="spread">
+        <h2>Как считали расходы</h2>
+        <button aria-label="Закрыть" onClick={close}>
+          ×
+        </button>
+      </div>
+      <h3>Расходы</h3>
+      <p>
+        Покупки, комиссии и проценты за вычетом возвратов на дату зачисления. Переводы и неясные платежи не
+        включены. Если банк не назвал тип операции, действует подсказка импорта, её вклад показан отдельно.
+      </p>
+      <h3>Средние</h3>
+      <p>
+        В день — делим на все дни периода. Медиана — середина упорядоченных покупок, при чётном количестве
+        среднее двух центральных.
+      </p>
+      <h3>Периоды</h3>
+      <p>
+        Недели считаем от первого дня периода. Незаконченный месяц сравниваем с теми же числами предыдущего.
+        Блоки с пометкой «За все месяцы» не зависят от выбранных дат, счёт и исключения в них учтены.
+      </p>
+      <h3>Крупные разовые покупки</h3>
+      <p>
+        Не меньше десяти медианных чеков, и у этого продавца такая покупка одна. Ещё сюда входят покупки,
+        отмеченные вами как разовые.
+      </p>
+      <h3>Точность</h3>
+      <p>Обзор округлён до рубля. Нажмите на сумму, чтобы открыть строки.</p>
+    </dialog>
+  )
+}
+
 const pages = ['Обзор', 'Операции', 'Продавцы', 'На разбор', 'Импорт'] as const
 type Page = (typeof pages)[number]
-const initial = { start: '', end: '', account: '', without_once: false, without_events: false }
+const titles: Record<Page, string> = {
+  Обзор: 'Анализ расходов',
+  Операции: 'Все операции',
+  Продавцы: 'Продавцы',
+  'На разбор': 'Разбор операций',
+  Импорт: 'Импорт выписок',
+}
+const initial = { start: '', end: '', account: '', without: [] as number[], without_events: false }
 function App() {
   const [data, setData] = useState<Report>()
   const [filters, setFilters] = useState(initial)
@@ -309,6 +277,8 @@ function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(false)
   const [sort, setSort] = useState('date')
+  const [custom, setCustom] = useState(false)
+  const [help, setHelp] = useState(false)
   const seq = useRef(0)
   async function load(f = filters) {
     const request = ++seq.current
@@ -322,9 +292,19 @@ function App() {
   useEffect(() => {
     load().catch((e) => setError(e.message))
   }, [])
+  async function save(path: string, body?: unknown) {
+    await api(path, body)
+    await load()
+  }
   function filter(f: Partial<typeof filters>) {
     load({ ...filters, ...f }).catch((e) => setError(e.message))
   }
+  const exclude = (id: number) =>
+    filter({
+      without: filters.without.includes(id)
+        ? filters.without.filter((x) => x !== id)
+        : [...filters.without, id],
+    })
   function navigate(next: Page, sel?: Selection) {
     const review = next === 'На разбор'
     setSelection(sel)
@@ -341,8 +321,23 @@ function App() {
   const empty = !accounts.length
   const current = empty ? 'Импорт' : page
   const active = accounts.filter((a) => !filters.account || filters.account === a)
-  const filtered = data.rows.filter((t) => t.selected && !t.excluded)
-  const pending = filtered.filter((t) => t.status === 'unresolved').length
+  const chosen = data.rows.filter((t) => t.selected && !t.excluded)
+  const pending = chosen.filter((t) => t.status === 'unresolved').length
+  const own = selection?.range
+  // Исключённые покупки видны всегда, чтобы их можно было вернуть из любого периода.
+  const switches = [...new Set([...data.oneoffs, ...filters.without])]
+    .map((id) => ({ ...data.rows.find((t) => t.id === id)!, off: filters.without.includes(id) }))
+    .filter((t) => t.id && (t.off || t.selected))
+  const events = data.rows.some((t) => t.events.length > 0)
+  const filtered = own
+    ? data.rows.filter(
+        (t) =>
+          !t.excluded &&
+          (!filters.account || t.account === filters.account) &&
+          t.date >= own[0] &&
+          t.date <= own[1],
+      )
+    : chosen
   const rows = filtered.filter(
     (t) =>
       (!selection || selection.test(t)) &&
@@ -363,14 +358,23 @@ function App() {
       : (b.date + b.time).localeCompare(a.date + a.time),
   )
   const detail = data.rows.find((t) => t.id === id)
-  const period = data.period.map((v) => (v ? date(v) : '')).join(' — ')
+  const years = new Set(data.months.map((m) => m.start.slice(0, 4))).size
+  const [from, to] = own || data.period
+  const covered = (a: string) => data.coverage[a].reduce((max, [, end]) => (end > max ? end : max), '')
+  // Счета, выписки которых кончаются раньше периода.
+  const early = active.filter((a) => to && covered(a) && covered(a) < to)
+  const at = data.months.find((m) => m.start === filters.start && m.end === filters.end)
+  const span = custom ? 'dates' : at ? at.start : filters.start || filters.end ? 'dates' : 'all'
   return (
     <>
       <header>
-        <div className="wrap">
-          <h1>
-            <span>₽</span> Мои расходы
-          </h1>
+        <div className="wrap spread">
+          <div className="brand">
+            <span>
+              <Icon name="logo" bold />
+            </span>
+            Мои расходы
+          </div>
           <nav>
             {pages.map((p) => (
               <button
@@ -384,7 +388,16 @@ function App() {
               </button>
             ))}
           </nav>
-          {current !== 'Импорт' && <button onClick={() => download(rows)}>Экспорт CSV ↓</button>}
+          <div className="spread">
+            <button aria-label="Как считали" onClick={() => setHelp(true)}>
+              <Icon name="info" />
+              <span className="label">Как считали</span>
+            </button>
+            <button className="solid" disabled={current === 'Импорт'} onClick={() => download(rows)}>
+              <Icon name="download" />
+              Экспорт
+            </button>
+          </div>
         </div>
       </header>
       <main>
@@ -399,9 +412,104 @@ function App() {
             Партия сохранена<button onClick={() => navigate('На разбор')}>На разбор · {pending} →</button>
           </div>
         )}
-        <div className="spread">
-          <h2 className="title">{selection?.title || current}</h2>
-          {selection && <button onClick={() => navigate('Обзор')}>← К обзору</button>}
+        <div className="spread title">
+          <div>
+            <h1>{selection?.title || titles[current]}</h1>
+            {current !== 'Импорт' && (
+              <div className="sub">
+                {from && to && range(from, to) + ' ' + to.slice(0, 4) + ' · '}
+                {!own && plural(data.days, 'день', 'дня', 'дней') + ' · '}
+                {plural((own ? filtered : chosen).length, 'операция', 'операции', 'операций')}
+                <details>
+                  <summary>
+                    {active.some((a) => data.covered[a] !== data.days)
+                      ? 'Неполное покрытие'
+                      : 'Полное покрытие'}
+                    {early.length > 0 &&
+                      early.length < 3 &&
+                      ' · ' + early.map((a) => a + ' по ' + day(covered(a))).join(', ')}
+                    {active.some((a) =>
+                      data.coverage[a].some(
+                        ([lo, hi, s]) => s === 'unverified' && lo <= data.period[1]! && hi >= data.period[0]!,
+                      ),
+                    ) && ' · есть непроверенные'}
+                  </summary>
+                  {active.map((a) => (
+                    <p key={a}>
+                      {a} · {data.covered[a]} из {data.days} дн.
+                      <br />
+                      {data.coverage[a]
+                        .map(([x, y, s]) => date(x) + ' — ' + date(y) + ' · ' + statuses[s])
+                        .join(' / ')}
+                    </p>
+                  ))}
+                </details>
+              </div>
+            )}
+          </div>
+          {current !== 'Импорт' && (
+            <div className="filters">
+              {selection && <button onClick={() => navigate('Обзор')}>← К обзору</button>}
+              {!own && (
+                <Segments
+                  label="Период"
+                  value={span}
+                  options={[
+                    ['all', 'Весь период'],
+                    ...data.months
+                      .slice(-6)
+                      .map((m): [string, string] => [m.start, month(m.start, data.months)]),
+                    ['dates', 'Даты'],
+                  ]}
+                  set={(value) => {
+                    setCustom(value === 'dates')
+                    if (value === 'dates') return
+                    const m = data.months.find((x) => x.start === value)
+                    filter({ start: m?.start || '', end: m?.end || '' })
+                  }}
+                />
+              )}
+              {span === 'dates' && !own && (
+                <>
+                  <label>
+                    С
+                    <input
+                      type="date"
+                      value={filters.start}
+                      onChange={(e) => filter({ start: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    По
+                    <input
+                      type="date"
+                      value={filters.end}
+                      onChange={(e) => filter({ end: e.target.value })}
+                    />
+                  </label>
+                </>
+              )}
+              <select
+                aria-label="Счёт"
+                value={filters.account}
+                onChange={(e) => filter({ account: e.target.value })}
+              >
+                <option value="">Все счета</option>
+                {accounts.map((a) => (
+                  <option key={a}>{a}</option>
+                ))}
+              </select>
+              <button
+                onClick={() => {
+                  setCustom(false)
+                  filter(initial)
+                  navigate(current)
+                }}
+              >
+                Сбросить
+              </button>
+            </div>
+          )}
         </div>
         {current === 'Импорт' ? (
           <Import
@@ -415,98 +523,42 @@ function App() {
           />
         ) : (
           <>
-            <section className="filters">
-              <div className="line">
-                <label>
-                  С
-                  <input
-                    type="date"
-                    value={filters.start}
-                    onChange={(e) => filter({ start: e.target.value })}
-                  />
-                </label>
-                <label>
-                  По
-                  <input type="date" value={filters.end} onChange={(e) => filter({ end: e.target.value })} />
-                </label>
-                <label>
-                  Счёт
-                  <select value={filters.account} onChange={(e) => filter({ account: e.target.value })}>
-                    <option value="">Все счета</option>
-                    {accounts.map((a) => (
-                      <option key={a}>{a}</option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  onClick={() => {
-                    filter(initial)
-                    navigate(current)
-                  }}
-                >
-                  Сбросить
-                </button>
-              </div>
-              <div className="line">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={filters.without_once}
-                    onChange={(e) => filter({ without_once: e.target.checked })}
-                  />
-                  Без разовых покупок
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={filters.without_events}
-                    onChange={(e) => filter({ without_events: e.target.checked })}
-                  />
-                  Без событий
-                </label>
-              </div>
-              <details>
-                <summary>
-                  {period} · {active.length} сч. ·{' '}
-                  {active.some((a) => data.covered[a] !== data.days)
-                    ? 'Неполное покрытие'
-                    : 'Полное покрытие'}
-                  {active.some((a) =>
-                    data.coverage[a].some(
-                      ([lo, hi, s]) => s === 'unverified' && lo <= data.period[1]! && hi >= data.period[0]!,
-                    ),
-                  ) && ' · есть непроверенные'}
-                </summary>
-                {active.map((a) => (
-                  <p key={a}>
-                    {a} · {data.covered[a]} из {data.days} дн.
-                    <br />
-                    {data.coverage[a]
-                      .map(([x, y, s]) => date(x) + ' — ' + date(y) + ' · ' + statuses[s])
-                      .join(' / ')}
-                  </p>
+            {(switches.length > 0 || events) && (
+              <div className="switches">
+                {switches.map((t) => (
+                  <label key={t.id} title={date(t.date)}>
+                    <input type="checkbox" checked={t.off} onChange={() => exclude(t.id)} />
+                    Без «{t.merchant.length > 30 ? t.merchant.slice(0, 29).trim() + '…' : t.merchant}» ·{' '}
+                    {money(t.net, false)}
+                  </label>
                 ))}
-              </details>
-            </section>
+                {events && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={filters.without_events}
+                      onChange={(e) => filter({ without_events: e.target.checked })}
+                    />
+                    Без событий
+                  </label>
+                )}
+              </div>
+            )}
             {current === 'Обзор' ? (
               <>
-                <details className="help">
-                  <summary>Как считали</summary>
-                  <p>
-                    Покупки, комиссии и проценты за вычетом возвратов на дату зачисления. Переводы и неясные
-                    платежи не включены. Если банк не назвал тип операции, действует подсказка импорта, её
-                    вклад показан отдельно. В день — делим на все дни периода. Медиана — середина
-                    упорядоченных покупок, при чётном количестве среднее двух центральных. Карточки округлены
-                    до рубля. Выберите показатель, чтобы открыть строки.
-                  </p>
-                </details>
                 {active.every((a) => data.covered[a] === 0) && !filtered.length ? (
                   <section>
                     <h2>Нет выписок за выбранный период</h2>
                     <p>Для расчёта расходов измените период или загрузите выписку.</p>
                   </section>
                 ) : (
-                  <Overview data={data} show={(item) => navigate('Операции', item)} />
+                  <Overview
+                    data={data}
+                    show={(item) => navigate('Операции', item)}
+                    open={open}
+                    go={navigate}
+                    exclude={exclude}
+                  />
                 )}
               </>
             ) : current === 'Продавцы' ? (
@@ -528,80 +580,70 @@ function App() {
                   />
                 )}
                 <section>
-                  <div className="line">
-                    <label>
-                      Поиск
-                      <input
-                        placeholder="Описание, категория…"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Тип
-                      <select value={kind} onChange={(e) => setKind(e.target.value)}>
-                        <option value="">Все типы</option>
-                        {Object.entries(kinds).map(([k, v]) => (
-                          <option value={k} key={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Статус
-                      <select value={status} onChange={(e) => setStatus(e.target.value)}>
-                        <option value="">Все</option>
-                        {['unresolved', 'confirmed', 'proposed'].map((s) => (
-                          <option key={s} value={s}>
-                            {statuses[s]}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Сначала
-                      <select value={sort} onChange={(e) => setSort(e.target.value)}>
-                        <option value="date">Новые</option>
-                        <option value="amount">Крупные</option>
-                      </select>
-                    </label>
+                  <div className="controls">
+                    <input
+                      aria-label="Поиск"
+                      placeholder="Поиск по названию, категории или счёту"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                    <select aria-label="Тип" value={kind} onChange={(e) => setKind(e.target.value)}>
+                      <option value="">Все типы</option>
+                      {Object.entries(kinds).map(([k, v]) => (
+                        <option value={k} key={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                    <select aria-label="Статус" value={status} onChange={(e) => setStatus(e.target.value)}>
+                      <option value="">Любой статус</option>
+                      {['unresolved', 'confirmed', 'proposed'].map((s) => (
+                        <option key={s} value={s}>
+                          {statuses[s]}
+                        </option>
+                      ))}
+                    </select>
+                    <select aria-label="Порядок" value={sort} onChange={(e) => setSort(e.target.value)}>
+                      <option value="date">Сначала новые</option>
+                      <option value="amount">Сначала крупные</option>
+                    </select>
                   </div>
                   {(selection?.metric === 'per_day' || selection?.metric === 'median_purchase') && (
                     <p>
                       {selection.title} за период · {money(data.metrics[selection.metric])}
                     </p>
                   )}
-                  <p>
+                  <p className="notice">
                     Операций · {rows.length} · Вклад в расходы{' '}
                     {money(String(rows.reduce((sum, t) => sum + BigInt(t.net), 0n)))}
                   </p>
                   {rows.map((t) => (
                     <button key={t.id} className="row" onClick={() => open(t.id)}>
                       <span>
-                        {date(t.date)}
-                        <small>
-                          {t.bank} · {t.account}
-                        </small>
+                        {day(t.date)} {years > 1 && t.date.slice(0, 4)}
+                        <small>{t.time.slice(0, 5)}</small>
                       </span>
                       <span>
                         <b>{t.merchant}</b>
                         <small>
-                          {t.merchant !== t.description && t.description + ' · '}
-                          {category(t)} {t.once && '· разовая'}
+                          {place(t)}
+                          {t.merchant !== t.description && ' · ' + t.description}
                         </small>
                       </span>
                       <span>
-                        {kinds[t.kind]}
+                        {category(t)} {t.once && '· разовая'}
                         <small>
                           {explanation(t)}
                           {t.candidates.length > 0 && ' · есть встречный перевод'}
                         </small>
                       </span>
-                      <b className={BigInt(t.amount) > 0n ? 'positive' : ''}>
-                        {BigInt(t.amount) > 0n && '+'}
-                        {money(t.amount)} ↗
-                      </b>
+                      <span>
+                        <b className={BigInt(t.amount) > 0n ? 'positive' : ''}>
+                          {BigInt(t.amount) > 0n && '+'}
+                          {money(t.amount)}
+                        </b>
+                        <small>{kinds[t.kind]}</small>
+                      </span>
                     </button>
                   ))}
                   {!rows.length && <p>В этой выборке операций нет.</p>}
@@ -610,19 +652,8 @@ function App() {
             )}
           </>
         )}
-        {detail && (
-          <Detail
-            key={id}
-            t={detail}
-            data={data}
-            open={open}
-            reload={() => load()}
-            save={async (path, body) => {
-              await api(path, body)
-              await load()
-            }}
-          />
-        )}
+        {help && <Help close={() => setHelp(false)} />}
+        {detail && <Detail key={id} t={detail} data={data} open={open} reload={() => load()} save={save} />}
       </main>
     </>
   )

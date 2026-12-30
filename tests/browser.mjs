@@ -70,6 +70,7 @@ try {
   const base = 'http://127.0.0.1:' + port
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'ru-RU' })
+  page.setDefaultTimeout(10000)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   for (let i = 0; i < 60; i++) {
@@ -104,8 +105,9 @@ try {
     await width()
   }
   async function total(rubles) {
-    await page.locator('.cards strong').first().waitFor()
-    assert.equal((await page.locator('.cards strong').first().innerText()).replace(/\s/g, ''), rubles + '₽')
+    const card = page.locator('.cards strong').first()
+    // Отчёт приходит с сервера, поэтому сумма меняется не сразу.
+    await card.filter({ hasText: new RegExp('^' + [...(rubles + '₽')].join('\\s*') + '$') }).waitFor()
     await width()
   }
   await preview('month')
@@ -163,6 +165,66 @@ try {
   await click('Сохранить правило')
   await page.locator('dialog').waitFor({ state: 'detached' })
   await nav('Обзор')
+  await total(15431)
+  // Обзор · месяц, шаг графика, путь от суммы до строк и обратно.
+  await click('Мар')
+  await total(8331)
+  const chart = page.locator('.columns button')
+  await click('Дни')
+  assert.equal(await chart.count(), 31)
+  await click('Недели')
+  assert.equal(await chart.count(), 5)
+  await width()
+  await chart.first().hover()
+  await page.locator('.tip').first().waitFor({ state: 'visible' })
+  await chart.first().click()
+  await page.getByRole('heading', { name: 'Расходы · 1–7 мар' }).waitFor()
+  assert.equal(await page.locator('.row').count(), 3)
+  await click('← К обзору')
+  await total(8331)
+  // Таблица месяцев открывает февраль, хотя в фильтре выбран март.
+  const table = page.locator('section').filter({ has: page.getByRole('heading', { name: 'По месяцам' }) })
+  await table.getByRole('button').first().click()
+  await page.getByText(/1–28 фев 2026/).waitFor()
+  await page.getByText(/Вклад в расходы 7\s100,00/).waitFor()
+  await width()
+  await click('← К обзору')
+  await total(8331)
+  await page.getByText(/Расходы выросли на/).waitFor()
+  await page.locator('.marked .row').first().click()
+  await page.getByRole('dialog').waitFor()
+  await click('Закрыть ×')
+  // Покупку можно исключить из расчёта и вернуть, записи в базе при этом не меняются.
+  await click('Весь период')
+  await total(15431)
+  assert.equal(await page.getByText('Без событий').count(), 0)
+  await page
+    .getByRole('button', { name: /^Исключить/ })
+    .first()
+    .click()
+  await total(12931)
+  await click('Мар')
+  await total(5831)
+  await width()
+  await page.locator('.switches input:checked').click()
+  await total(8331)
+  // Своё название и категория одного платежа, затем отмена.
+  await page.locator('.marked .row').first().click()
+  await page.getByLabel('Название платежа').fill('Новый телефон')
+  await page.getByLabel('Категория', { exact: true }).fill('Маркетплейсы и техника')
+  await width()
+  await click('Сохранить')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.locator('.marked .row').filter({ hasText: 'Новый телефон' }).click()
+  await page.getByRole('heading', { name: 'Новый телефон' }).waitFor()
+  await page.getByText('Капремонт дома', { exact: true }).waitFor()
+  await click('Отменить решение')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.locator('.marked .row').filter({ hasText: 'Новый телефон' }).waitFor({ state: 'detached' })
+  await click('Даты')
+  await page.getByLabel('По', { exact: true }).fill('2026-03-07')
+  await total(4231)
+  await click('Весь период')
   await total(15431)
   await nav('Продавцы')
   await width()
@@ -232,13 +294,18 @@ try {
   await page.setViewportSize({ width: 1280, height: 850 })
   await width()
   if (process.env.SHOTS) {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: path.join(process.env.SHOTS, 'Обзор-390.png'), fullPage: true })
+    await page.setViewportSize({ width: 1280, height: 850 })
     for (const name of ['Обзор', 'Продавцы', 'На разбор']) {
       await nav(name)
       await page.screenshot({ path: path.join(process.env.SHOTS, name + '.png'), fullPage: true })
     }
   }
   assert.deepEqual(errors, [])
-  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, PDF, 1280 px')
+  console.log(
+    'Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, обзор, PDF, 1280 px',
+  )
 } finally {
   await browser?.close()
   for (const child of [server, service]) {

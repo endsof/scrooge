@@ -477,7 +477,8 @@ def directory(conn):
     known = {
         t["merchant_name"]: t["category"]
         for t in ledger.entries(conn).values()
-        if t["named"] and t["net"]
+        # Название от владельца может быть личным, модели оно не нужно.
+        if t["named"] and t["net"] and not t["renamed_from"]
     }
     return "\n".join(sorted(f"{name} — {cat}" if cat else name for name, cat in known.items()))
 

@@ -11,6 +11,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import aliases, db, extract, importer, ledger
 from .contract import Model, Positive
+from .report import Filters, dashboard
 
 
 @asynccontextmanager
@@ -46,40 +47,20 @@ async def error(request, exc):
     return JSONResponse({"detail": str(exc)}, 400)
 
 
+MONEY = set(
+    """amount net delta credits debits gross_purchases refunds net_expenses per_day median_purchase
+    average_purchase salary loan_payments by_hint unresolved_outgoing
+    gross cells total was now change""".split()
+)
+
+
 # Копейки передаём строками, чтобы браузер не терял точность.
-def wire(data):
+def wire(data, money=False):
     if isinstance(data, list):
-        return [wire(item) for item in data]
+        return [wire(item, money) for item in data]
     if isinstance(data, dict):
-        result = {}
-        for k, v in data.items():
-            if k in ("categories", "daily") and isinstance(v, dict):
-                result[k] = {key: str(amount) for key, amount in v.items()}
-            elif type(v) is int and (
-                k.endswith("_minor")
-                or k
-                in {
-                    "amount",
-                    "net",
-                    "delta",
-                    "credits",
-                    "debits",
-                    "gross_purchases",
-                    "refunds",
-                    "net_expenses",
-                    "per_day",
-                    "median_purchase",
-                    "salary",
-                    "loan_payments",
-                    "by_hint",
-                    "unresolved_outgoing",
-                }
-            ):
-                result[k] = str(v)
-            else:
-                result[k] = wire(v)
-        return result
-    return data
+        return {k: wire(v, k in MONEY or k.endswith("_minor")) for k, v in data.items()}
+    return str(data) if money and type(data) is int else data
 
 
 @app.post("/api/preview")
@@ -95,9 +76,9 @@ def confirm(upload: importer.Upload):
 
 
 @app.post("/api/report")
-def report(filters: ledger.Filters):
+def report(filters: Filters):
     with db.session() as conn:
-        return wire(ledger.dashboard(conn, filters))
+        return wire(dashboard(conn, filters))
 
 
 @app.post("/api/edit")
