@@ -228,11 +228,11 @@ export function Merchants({
             key={r.id}
             className="row"
             onClick={() =>
-              setOpen({ key: r.merchant_key, name: r.merchant || r.merchant_key, category: '', named: true })
+              setOpen({ key: r.merchant_key, name: r.merchant || r.title, category: '', named: true })
             }
           >
             <span>
-              <b>{r.merchant_key}</b>
+              <b>{r.title}</b>
             </span>
             <span>{about(r)}</span>
             <small>с {date(r.created.slice(0, 10))}</small>

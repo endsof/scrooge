@@ -37,8 +37,8 @@ export function Pairs({
     <section>
       <h2>Вероятные пары переводов · {list.length}</h2>
       <p>
-        Встречные суммы, у каждой стороны один вариант. Отмечены пары с разницей до 10 минут. Проверьте, что
-        оба счёта ваши.
+        Встречные суммы, у каждой стороны один вариант. Отмечены пары с разницей до 10 минут, с совпавшим
+        номером счёта или с вашим именем. Проверьте, что оба счёта ваши.
       </p>
       <fieldset disabled={busy}>
         <div className="bars">
@@ -60,7 +60,7 @@ export function Pairs({
                   />
                   <b>{money(b.amount)}</b> ·{' '}
                   {a.account === b.account ? 'Отмена перевода' : a.account + ' → ' + b.account} ·{' '}
-                  {minutes(p.gap)}
+                  {p.why || minutes(p.gap)}
                 </label>
                 <div className="two">
                   {side(a)}

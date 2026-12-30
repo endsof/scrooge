@@ -18,7 +18,15 @@ const file = csv([
   },
 ])
 assert(file.includes(`"' =1";"'=2";"'+1; ""Тест""";-3100;"Покупка";"'@x";""`))
-const entry = { account: 'main', bank: 'Банк', named: true, net: '1', kind: 'expense', category: 'Спорт' }
+const entry = {
+  merchant_key: 'x',
+  account: 'main',
+  bank: 'Банк',
+  named: true,
+  net: '1',
+  kind: 'expense',
+  category: 'Спорт',
+}
 const text = directory({
   rows: [
     { ...entry, merchant: 'Зал' },

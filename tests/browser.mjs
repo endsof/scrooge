@@ -4,13 +4,37 @@ import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
 const folder = await mkdtemp(path.join(os.tmpdir(), 'fin-smoke-'))
+// Настоящий Codex в тесте не нужен. Подмена отвечает по вымышленным выпискам.
+const python = process.env.PYTHON || 'python'
+const executable = path.isAbsolute(python) ? python : '/usr/bin/env ' + python
+for (const name of ['codex', 'pdftotext']) {
+  const tool = path.join(folder, name)
+  await writeFile(tool, '#!' + executable + '\n' + (await readFile('tests/fake_codex.py', 'utf8')))
+  await chmod(tool, 0o755)
+}
+// Сервис Codex запускается отдельно, как и в Docker.
+const service = spawn(
+  python,
+  [
+    '-u',
+    '-c',
+    'from codex.service import server; s = server(port=0); print(s.server_port); s.serve_forever()',
+  ],
+  {
+    env: { ...process.env, CODEX_HOME: folder, CODEX_BIN: path.join(folder, 'codex') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  },
+)
+const [servicePort] = await once(createInterface({ input: service.stdout }), 'line', {
+  signal: AbortSignal.timeout(10000),
+})
 const server = spawn(
-  process.env.PYTHON || 'python',
+  python,
   [
     '-u',
     '-c',
@@ -22,7 +46,15 @@ with socket.socket() as sock:
     uvicorn.Server(uvicorn.Config('app.main:app',access_log=False)).run(sockets=[sock])
 `,
   ],
-  { env: { ...process.env, FIN_DB: path.join(folder, 'test.db') }, stdio: ['ignore', 'pipe', 'inherit'] },
+  {
+    env: {
+      ...process.env,
+      FIN_DB: path.join(folder, 'test.db'),
+      CODEX_URL: 'http://127.0.0.1:' + servicePort,
+      PATH: folder + ':' + process.env.PATH,
+    },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  },
 )
 let browser
 try {
@@ -57,6 +89,8 @@ try {
     )
   }
   async function preview(name) {
+    const manual = page.getByText('Загрузить готовые CSV и JSON')
+    if (!(await page.getByLabel('transactions.csv').isVisible())) await manual.click()
     for (const file of ['transactions.csv', 'statements.json']) {
       await page.getByLabel(file).setInputFiles('examples/' + name + '/' + file)
     }
@@ -144,7 +178,42 @@ try {
   await page.getByText('Показать текст').click()
   assert.match(await page.getByLabel('Текст справочника').inputValue(), /Ozon — Маркетплейсы и техника/)
   await width()
+  // Две выписки PDF · разбор, счета, сверка, пары по меткам.
+  const pdf = (name) => ({
+    name: name + '.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.7 ' + name),
+  })
+  await page.getByLabel('Файлы PDF').setInputFiles([pdf('alpha'), pdf('beta')])
+  await page.getByText(/Демо Альфа · 01.11.2026 — 30.11.2026 · операций 6/).waitFor()
+  await page.getByText(/Демо Бета · 01.11.2026 — 30.11.2026 · операций 3/).waitFor()
+  await width()
+  await click('Сверить выписки · 2')
+  await page.getByText(/Новых операций 9/).waitFor()
+  await width()
+  await click('Подтвердить импорт')
+  await total(19911)
+  await nav('Импорт')
+  await page.getByText(/Таблица подмен/).waitFor()
+  await page.getByText('Показать', { exact: true }).click()
+  await page.getByText('+7 912 000-11-22').waitFor()
+  await width()
+  if (process.env.SHOTS)
+    await page.screenshot({ path: path.join(process.env.SHOTS, 'Импорт-390.png'), fullPage: true })
+  // Счёт уже известен, поэтому сверка открывается сама.
+  await page.getByLabel('Файлы PDF').setInputFiles([pdf('alpha')])
+  await page.getByText('Все документы уже загружены.').waitFor()
+  await click('Убрать')
+  await nav('На разбор')
+  await page.getByText(/номер счёта совпал/).waitFor()
+  await page.getByText(/получатель или отправитель — вы/).waitFor()
+  if (process.env.SHOTS)
+    await page.screenshot({ path: path.join(process.env.SHOTS, 'Пары-390.png'), fullPage: true })
+  await width()
+  await click('Подтвердить выбранные · 2')
+  await page.getByText(/Вероятные пары/).waitFor({ state: 'detached' })
   await nav('Обзор')
+  await total(19911)
   await page.setViewportSize({ width: 1280, height: 850 })
   await width()
   if (process.env.SHOTS) {
@@ -154,12 +223,13 @@ try {
     }
   }
   assert.deepEqual(errors, [])
-  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, 1280 px')
+  console.log('Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, PDF, 1280 px')
 } finally {
   await browser?.close()
-  if (server.exitCode === null) {
-    const ended = once(server, 'exit')
-    server.kill()
+  for (const child of [server, service]) {
+    if (child.exitCode !== null) continue
+    const ended = once(child, 'exit')
+    child.kill()
     await ended
   }
   await rm(folder, { recursive: true, force: true })

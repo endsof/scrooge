@@ -47,7 +47,9 @@ export type Rule = {
   category: string
   kind: string
   created: string
+  title: string
 }
+export type Alias = { name: string; kind: string; shown: string; own: boolean; account: string | null }
 type Source = { row: Raw; label: string; batch: number; check: string; reason: string }
 export type Entry = {
   id: number
@@ -123,7 +125,8 @@ export type Report = {
   > & { purchases: number }
   categories: Record<string, string>
   daily: Record<string, string>
-  clear_pairs: { a: number; b: number; gap: number | null; sure: boolean }[]
+  clear_pairs: { a: number; b: number; gap: number | null; sure: boolean; why: string }[]
+  aliases: Alias[]
   rules: Rule[]
   known_categories: string[]
   batches: { id: number; created: string; rolled_back: string | null; documents: Doc[]; reason: string }[]
@@ -137,6 +140,12 @@ export async function api<T>(path: string, body: unknown = {}): Promise<T> {
   })
   if (!response.ok) throw Error((await response.json()).detail || 'Ошибка запроса')
   return response.json()
+}
+export function reveal(text: string, aliases: Alias[]) {
+  return text.replace(
+    /\[([А-ЯЁ]+\d+)\]/g,
+    (label, name) => aliases.find((a) => a.name === name)?.shown || label,
+  )
 }
 export const abs = (v: bigint) => (v < 0n ? -v : v)
 export function money(value: string | null, exact = true) {
@@ -166,7 +175,12 @@ export function directory(data: Report) {
   const accounts = new Map(data.rows.map((t) => [t.account, t.bank]))
   const merchants = new Map<string, string>()
   for (const t of data.rows)
-    if (t.named && (included(t) || t.kind === 'loan_payment')) merchants.set(t.merchant, t.category)
+    if (
+      t.named &&
+      (included(t) || t.kind === 'loan_payment') &&
+      !/^(лицо|счет|телефон|номер)\d+$/.test(t.merchant_key)
+    )
+      merchants.set(t.merchant, t.category)
   const lines = (items: string[]) => items.sort((a, b) => a.localeCompare(b, 'ru')).join('\n')
   return [
     'Счета',

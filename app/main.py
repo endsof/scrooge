@@ -6,15 +6,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import db, importer, ledger
+from . import aliases, db, extract, importer, ledger
 from .contract import Model, Positive
 
 
 @asynccontextmanager
 async def lifespan(app):
     db.migrate()
+    extract.interrupted()
     yield
 
 
@@ -130,6 +132,56 @@ def rule_preview(rule: ledger.Rule):
 def rule_save(rule: ledger.Rule):
     with db.session(True) as conn:
         ledger.save_rule(conn, rule)
+
+
+@app.post("/api/extract/upload")
+async def extract_upload(request: Request, name: str = ""):
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > extract.LIMIT:
+            raise ValueError("Файл больше 20 МБ")
+    if not await run_in_threadpool(extract.connected):
+        raise ValueError("Codex не подключён")
+    return {"id": await run_in_threadpool(extract.start, bytes(data), name)}
+
+
+@app.post("/api/extract/state")
+def extract_state():
+    with db.session() as conn:
+        state = extract.overview(conn)
+    return state | {"connected": extract.connected()}
+
+
+@app.post("/api/extract/build")
+def extract_build(choice: extract.Choice):
+    with db.session() as conn:
+        return extract.build(conn, choice)
+
+
+@app.post("/api/extract/finish")
+def extract_finish(choice: extract.Choice):
+    with db.session(True) as conn:
+        extract.finish(conn, choice)
+
+
+@app.post("/api/extract/remove/{job}")
+def extract_remove(job: int):
+    with db.session(True) as conn:
+        extract.remove(conn, job)
+
+
+class Own(Model):
+    name: str
+    own: bool
+
+
+@app.post("/api/alias/own")
+def alias_own(body: Own):
+    with db.session(True) as conn:
+        if body.name not in aliases.load(conn):
+            raise ValueError("Подмена не найдена")
+        aliases.mark(conn, body.name, body.own)
 
 
 @app.post("/api/{action}/{number}")

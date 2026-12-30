@@ -259,6 +259,13 @@ strong {
 .row > b {
   text-align: right;
 }
+.row > b.left {
+  text-align: left;
+}
+pre {
+  overflow-x: auto;
+  margin: 8px 0 0;
+}
 .positive,
 .badge {
   color: #006954;

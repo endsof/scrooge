@@ -13,6 +13,7 @@ import {
   included,
   kinds,
   money,
+  reveal,
   statuses,
   type Report,
   type Entry,
@@ -188,13 +189,14 @@ function Detail({
             Партия № {batch} · {statuses[check]} {reason}
           </p>
           <small>
-            {r.raw_type} · {r.description} · {r.bank_tx_id || 'без ID'}
+            {r.raw_type} · {reveal(r.description, data.aliases)} · {r.bank_tx_id || 'без ID'}
             <br />
             {r.date_basis === 'booking' ? 'Проводка' : 'Операция'} {date(r.date)} {r.time} ·{' '}
             {money(r.amount_minor)}
             {r.posted_date && ' · проведено ' + date(r.posted_date)}
             {(r.merchant || r.category) &&
-              ' · подсказка ' + [r.merchant, r.category].filter(Boolean).join(', ')}
+              ' · подсказка ' +
+                [reveal(r.merchant || '', data.aliases), r.category].filter(Boolean).join(', ')}
           </small>
         </article>
       ))}
@@ -406,6 +408,7 @@ function App() {
             data={data}
             reload={async (done) => {
               await load(initial)
+              if (done === null) return
               navigate(done ? 'Обзор' : 'Импорт')
               setNotice(done)
             }}

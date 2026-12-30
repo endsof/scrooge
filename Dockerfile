@@ -6,6 +6,7 @@ RUN npm install --no-audit --no-fund && npm run build
 
 FROM python:3.13-slim
 WORKDIR /opt/fin
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 fin && mkdir /data && chown fin /data
 COPY app/*.py ./app/

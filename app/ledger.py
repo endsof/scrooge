@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import Field
 
+from . import aliases
 from .contract import CATEGORIES, Date, Hint, Model, Positive, Suggestion, tidy
 
 SPENDING = {"expense", "fee", "interest", "refund"}
@@ -31,8 +32,11 @@ BANK = "Банковские поля"
 HINT = "Подсказка импорта"
 RULE = "Правило владельца"
 OWNER = "Владелец"
+SELF = "Перевод себе"
 # Минут между сторонами перевода, при которых пара считается вероятной.
 PAIR_MINUTES = 10
+# Дней, если номер счёта второй стороны прямо указан в операции. Межбанк бывает небыстрым.
+PAIR_DAYS = 3
 
 
 def fits(kind, amount):
@@ -112,6 +116,11 @@ def days_apart(a, b):
     return abs((date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days)
 
 
+def named_account(a, b):
+    """В описании одной стороны назван счёт или карта другой."""
+    return b["account"] in a["to_accounts"] or a["account"] in b["to_accounts"]
+
+
 def cancels(t):
     row = t["sources"][0]["row"]
     text = (row["raw_type"] + " " + row["description"]).casefold()
@@ -120,6 +129,7 @@ def cancels(t):
 
 def entries(db, active=None):
     active = rules(db) if active is None else active
+    known = aliases.load(db)
     result = {}
     for item in db.execute(
         "SELECT tx,original,manifest,batch,reason,json_extract(report,'$.status') AS status FROM active ORDER BY source"
@@ -165,14 +175,22 @@ def entries(db, active=None):
             )
         )
     for t in result.values():
+        found = [known[n] for n in aliases.labels(t["description"] + t["merchant"]) if n in known]
+        # Своя карта в описании обычной покупки ничего не говорит о переводе.
+        t["to_accounts"] = sorted({n["account"] for n in found if n["account"]} - {t["account"]})
+        t["to_self"] = any(n["own"] and not n["account"] for n in found)
         t["category"] = tidy(t["category"])
         t["category_from"] = HINT if t["category"] else ""
         t["status"] = "unresolved" if t["kind"] in TRANSFERS | {"cash", "unknown"} else "proposed"
+        if t["kind"] in TRANSFERS and (t["to_accounts"] or t["to_self"]):
+            t.update(origin=SELF, status="proposed")
         t["named"] = bool(t["merchant"])
-        t["merchant"], category, kind, t["rule_keys"] = follow(
+        t["merchant_name"], category, kind, t["rule_keys"] = follow(
             active, t["merchant"] or t["description"]
         )
-        t["merchant_key"] = merchant_key(t["merchant"])
+        t["merchant_key"] = merchant_key(t["merchant_name"])
+        t["merchant"] = aliases.show(t["merchant_name"], known)
+        t["description"] = aliases.show(t["description"], known)
         if category:
             t.update(category=category, category_from=RULE)
         # Общее описание вроде «Перевод» не определяет получателя, поэтому нужен продавец.
@@ -230,7 +248,7 @@ def clear_pairs(rows):
     free = {t["id"]: t for t in rows.values() if t["candidates"] and t["status"] != "confirmed"}
     found = []
 
-    def collect(near, sure):
+    def collect(near, sure, why):
         options = {
             i: [o for o in t["candidates"] if o in free and near(t, free[o])]
             for i, t in free.items()
@@ -240,7 +258,7 @@ def clear_pairs(rows):
             if t["amount"] < 0 and len(others) == 1 and options[others[0]] == [i]:
                 other = free[others[0]]
                 if sure or t["date"] == other["date"]:
-                    found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure))
+                    found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure, why=why))
         for item in found:
             free.pop(item["a"], None)
             free.pop(item["b"], None)
@@ -249,9 +267,19 @@ def clear_pairs(rows):
         minutes = gap(a, b)
         return minutes is not None and minutes <= PAIR_MINUTES
 
-    collect(close, True)
+    collect(
+        lambda a, b: named_account(a, b) and days_apart(a, b) <= PAIR_DAYS,
+        True,
+        "номер счёта совпал",
+    )
+    collect(close, True, "")
+    collect(
+        lambda a, b: (a["to_self"] or b["to_self"]) and days_apart(a, b) <= 1,
+        True,
+        "получатель или отправитель — вы",
+    )
     # Время не указано или расходится. Такую пару владелец отмечает сам.
-    collect(lambda a, b: days_apart(a, b) <= 1, False)
+    collect(lambda a, b: days_apart(a, b) <= 1, False, "")
     return found
 
 
@@ -318,6 +346,18 @@ def pair_all(db, pairs):
         kind = "own" if rows[a]["account"] != rows[b]["account"] else "reversal"
         link = db.execute("INSERT INTO link_groups(kind) VALUES(?)", (kind,)).lastrowid
         db.executemany("INSERT INTO link_members VALUES(?,?)", [(link, a), (link, b)])
+        if kind == "own":
+            # Подтверждённая пара показывает, какие имена, телефоны и счета принадлежат владельцу.
+            learn(db, rows[a], rows[b]["account"])
+            learn(db, rows[b], rows[a]["account"])
+
+
+def learn(db, t, other):
+    known = aliases.load(db)
+    row = t["sources"][0]["row"]
+    names = aliases.labels(row["description"] + row.get("merchant", "")) & known.keys()
+    fresh = [n for n in names if not known[n]["own"] and not known[n]["account"]]
+    aliases.assign(db, fresh, other)
 
 
 def pair(db, tx, other):
@@ -410,6 +450,11 @@ def save_rule(db, change):
             "INSERT INTO rules(merchant_key,merchant,category,kind) VALUES(?,?,?,?)",
             (key, rule["merchant"], rule["category"], rule["kind"]),
         )
+
+
+def shown_key(key, known):
+    name = next(iter(aliases.labels(key.upper())), "")
+    return known[name]["shown"] if name in known else key
 
 
 class Filters(Model):
@@ -519,8 +564,19 @@ def dashboard(db, f):
         batches=batches,
         rows=list(rows.values()),
         clear_pairs=clear_pairs(rows),
+        aliases=[
+            dict(
+                name=name,
+                kind=r["kind"],
+                shown=r["shown"],
+                own=bool(r["own"]),
+                account=r["account"],
+            )
+            for name, r in aliases.load(db).items()
+        ],
         rules=[
             {f: r[f] for f in ("id", "merchant_key", "merchant", "category", "kind", "created")}
+            | {"title": shown_key(r["merchant_key"], aliases.load(db))}
             for r in rules(db).values()
         ],
         known_categories=sorted(

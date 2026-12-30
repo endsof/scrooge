@@ -1,5 +1,18 @@
-import { useState } from 'react'
-import { api, date, directory, money, statuses, type Doc, type Report, type Raw } from './shared'
+import { useEffect, useRef, useState } from 'react'
+import { Aliases } from './Aliases'
+import { Extract, type Choice } from './Extract'
+import {
+  api,
+  date,
+  directory,
+  money,
+  reveal,
+  statuses,
+  type Alias,
+  type Doc,
+  type Report,
+  type Raw,
+} from './shared'
 
 type Preview = {
   token: string
@@ -21,16 +34,24 @@ async function read(file: File) {
     throw Error('Файл должен быть в UTF-8')
   }
 }
-function describe(row: Raw) {
+function describe(row: Raw, aliases: Alias[]) {
   return [
     date(row.date),
     row.time,
-    row.description,
+    reveal(row.description, aliases),
     money(row.amount_minor),
     row.balance_after_minor !== null ? 'остаток ' + money(row.balance_after_minor) : '',
   ].join(' ')
 }
-function Document({ d, choose }: { d: Doc; choose?: (key: string, answer: number) => void }) {
+function Document({
+  d,
+  aliases,
+  choose,
+}: {
+  d: Doc
+  aliases: Alias[]
+  choose?: (key: string, answer: number) => void
+}) {
   return (
     <article>
       <div className="spread">
@@ -70,7 +91,7 @@ function Document({ d, choose }: { d: Doc; choose?: (key: string, answer: number
         d.questions.map((q) => (
           <div key={q.key} className="notice">
             <b>
-              Строка {q.row.row_no} · {describe(q.row)}
+              Строка {q.row.row_no} · {describe(q.row, aliases)}
             </b>
             <p>Совпадают дата и сумма. Это та же операция?</p>
             {[
@@ -79,7 +100,7 @@ function Document({ d, choose }: { d: Doc; choose?: (key: string, answer: number
                 text:
                   (o.tx > 0 ? '№ ' + o.tx : 'В партии ' + -o.tx) +
                   ' · ' +
-                  describe(o.row) +
+                  describe(o.row, aliases) +
                   (o.common.length ? ' · совпадает ' + o.common.join(', ') : ''),
               })),
               { id: 0, text: 'Отдельная операция' },
@@ -99,7 +120,7 @@ function Document({ d, choose }: { d: Doc; choose?: (key: string, answer: number
     </article>
   )
 }
-export function Import({ data, reload }: { data: Report; reload: (done: boolean) => Promise<void> }) {
+export function Import({ data, reload }: { data: Report; reload: (done: boolean | null) => Promise<void> }) {
   const [files, setFiles] = useState<Record<string, File | undefined>>({})
   const [upload, setUpload] = useState<Upload>()
   const [preview, setPreview] = useState<Preview>()
@@ -107,9 +128,25 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
+  // Выписки PDF, из которых собрана текущая сверка. После импорта они уходят из очереди.
+  const [choice, setChoice] = useState<Choice>()
+  const [version, setVersion] = useState(0)
+  const result = useRef<HTMLElement>(null)
   const latest = data.batches.find((b) => !b.rolled_back)
+  useEffect(() => {
+    result.current?.scrollIntoView({ block: 'start' })
+  }, [upload?.transactions])
+  const questions = preview?.documents.flatMap((d) => d.questions) || []
+  const same = questions.filter(
+    (q) =>
+      q.answer === null &&
+      q.options.length === 1 &&
+      q.options[0].common.includes('время') &&
+      (q.options[0].common.includes('описание') || q.options[0].common.includes('остаток')),
+  )
   function reset() {
     setPreview(undefined)
+    setChoice(undefined)
     setUpload(undefined)
     setReason('')
     setError('')
@@ -132,111 +169,146 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean)
   }
   return (
     <>
-      <section>
-        <h2>Загрузка выписок</h2>
-        <p>Выберите два файла одной партии. Проверка не меняет базу.</p>
-        <fieldset disabled={busy}>
-          <div className="two">
-            {['transactions.csv', 'statements.json'].map((name, i) => (
-              <label key={name}>
-                {name}
-                <input
-                  type="file"
-                  accept={i ? '.json' : '.csv'}
-                  onChange={(e) => {
-                    reset()
-                    setFiles({ ...files, [i]: e.target.files?.[0] })
-                  }}
-                />
-              </label>
-            ))}
-          </div>
-          <button
-            className="primary"
-            disabled={!files[0] || !files[1]}
-            onClick={() =>
-              run(async () => {
-                reset()
-                await check({
-                  transactions: await read(files[0]!),
-                  statements: await read(files[1]!),
-                  choices: {},
-                })
-              })
-            }
-          >
-            Проверить файлы
-          </button>
-          {preview && upload && (
-            <>
-              {preview.documents.map((d, i) => (
-                <Document
-                  key={i}
-                  d={d}
-                  choose={(key, n) =>
-                    run(async () => {
-                      const choices: Record<string, number> = {}
-                      // При изменении раннего ответа последующие кандидаты могли измениться.
-                      for (const q of preview.documents.flatMap((doc) => doc.questions)) {
-                        if (q.key === key) break
-                        if (q.answer !== null) choices[q.key] = q.answer
-                      }
-                      choices[key] = n
-                      await check({ ...upload, choices })
-                    })
-                  }
-                />
-              ))}
-              <div className="notice">
-                {preview.blocked ? (
-                  'Партия заблокирована. Исправьте ошибки в файлах.'
-                ) : preview.unresolved ? (
-                  'Уточните возможные совпадения.'
-                ) : preview.empty ? (
-                  'Все документы уже загружены.'
-                ) : (
-                  <>
-                    Новых операций {preview.new_transactions} · совпадений {preview.matched_rows} · изменение
-                    потока {money(preview.delta)}
-                  </>
-                )}
-              </div>
-              {preview.needs_reason && (
-                <label>
-                  Недостаточно контроля. Укажите причину импорта без полной сверки
-                  <input value={reason} onChange={(e) => setReason(e.target.value)} />
+      <Extract
+        version={version}
+        busy={busy}
+        check={async (files, source) => {
+          reset()
+          await run(async () => {
+            await check({ ...files, choices: {} })
+            setChoice(source)
+          })
+        }}
+      />
+      <details className="help">
+        <summary>Загрузить готовые CSV и JSON</summary>
+        <section>
+          <p>Выберите два файла одной партии. Проверка не меняет базу.</p>
+          <fieldset disabled={busy}>
+            <div className="two">
+              {['transactions.csv', 'statements.json'].map((name, i) => (
+                <label key={name}>
+                  {name}
+                  <input
+                    type="file"
+                    accept={i ? '.json' : '.csv'}
+                    onChange={(e) => {
+                      reset()
+                      setFiles({ ...files, [i]: e.target.files?.[0] })
+                    }}
+                  />
                 </label>
-              )}
-              <button
-                className="primary"
-                disabled={
-                  preview.empty ||
-                  preview.blocked ||
-                  preview.unresolved ||
-                  (preview.needs_reason && !reason.trim())
+              ))}
+            </div>
+            <button
+              className="primary"
+              disabled={!files[0] || !files[1]}
+              onClick={() =>
+                run(async () => {
+                  reset()
+                  await check({
+                    transactions: await read(files[0]!),
+                    statements: await read(files[1]!),
+                    choices: {},
+                  })
+                })
+              }
+            >
+              Проверить файлы
+            </button>
+          </fieldset>
+        </section>
+      </details>
+      {preview && upload && (
+        <section ref={result}>
+          <h2>Сверка перед импортом</h2>
+          <fieldset disabled={busy}>
+            {preview.documents.map((d, i) => (
+              <Document
+                key={i}
+                d={d}
+                aliases={data.aliases}
+                choose={(key, n) =>
+                  run(async () => {
+                    const choices: Record<string, number> = {}
+                    // При изменении раннего ответа последующие кандидаты могли измениться.
+                    for (const q of preview.documents.flatMap((doc) => doc.questions)) {
+                      if (q.key === key) break
+                      if (q.answer !== null) choices[q.key] = q.answer
+                    }
+                    choices[key] = n
+                    await check({ ...upload, choices })
+                  })
                 }
+              />
+            ))}
+            <div className="notice">
+              {preview.blocked ? (
+                'Партия заблокирована. Исправьте ошибки в файлах.'
+              ) : preview.unresolved ? (
+                'Уточните возможные совпадения.'
+              ) : preview.empty ? (
+                'Все документы уже загружены.'
+              ) : (
+                <>
+                  Новых операций {preview.new_transactions} · совпадений {preview.matched_rows} · изменение
+                  потока {money(preview.delta)}
+                </>
+              )}
+            </div>
+            {same.length > 0 && (
+              <button
                 onClick={() =>
                   run(async () => {
-                    await api('confirm', { ...upload, token: preview.token, reason })
-                    reset()
-                    await reload(true)
+                    const choices: Record<string, number> = {}
+                    for (const q of questions) if (q.answer !== null) choices[q.key] = q.answer
+                    for (const q of same) choices[q.key] = q.options[0].tx
+                    await check({ ...upload, choices })
                   })
                 }
               >
-                Подтвердить импорт
+                Это те же операции · {same.length}
               </button>
-              <button onClick={reset}>Отменить</button>
-            </>
-          )}
-        </fieldset>
-      </section>
+            )}
+            {preview.needs_reason && (
+              <label>
+                Недостаточно контроля. Укажите причину импорта без полной сверки
+                <input value={reason} onChange={(e) => setReason(e.target.value)} />
+              </label>
+            )}
+            <button
+              className="primary"
+              disabled={
+                preview.empty ||
+                preview.blocked ||
+                preview.unresolved ||
+                (preview.needs_reason && !reason.trim())
+              }
+              onClick={() =>
+                run(async () => {
+                  await api('confirm', { ...upload, token: preview.token, reason })
+                  if (choice) await api('extract/finish', choice)
+                  reset()
+                  setVersion(version + 1)
+                  await reload(true)
+                })
+              }
+            >
+              Подтвердить импорт
+            </button>
+            <button onClick={reset}>Отменить</button>
+          </fieldset>
+        </section>
+      )}
       {error && <p role="alert">{error}</p>}
+      <Aliases data={data} reload={() => reload(null)} />
       {data.rows.length > 0 && (
         <section>
           <h2>Справочник для промпта</h2>
           <p>
-            Вставьте его в промпт следующего месяца, чтобы названия счетов, продавцов и категорий не менялись.
-            Проверьте текст, прежде чем отправлять его внешней модели.
+            Нужен только для ручного разбора через prompts/PDF_TO_CSV.md. Вставьте его в промпт, чтобы
+            названия счетов, продавцов и категорий не менялись. Проверьте текст, прежде чем отправлять его
+            внешней модели.
           </p>
           <details>
             <summary>Показать текст</summary>
@@ -286,7 +358,7 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean)
               <summary>Документы · {b.documents.length}</summary>
               {b.reason}
               {b.documents.map((d, i) => (
-                <Document key={i} d={d} />
+                <Document key={i} d={d} aliases={data.aliases} />
               ))}
             </details>
           </article>
