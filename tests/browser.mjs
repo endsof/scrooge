@@ -26,7 +26,12 @@ const service = spawn(
     'from codex.service import server; s = server(port=0); print(s.server_port); s.serve_forever()',
   ],
   {
-    env: { ...process.env, CODEX_HOME: folder, CODEX_BIN: path.join(folder, 'codex') },
+    env: {
+      ...process.env,
+      CODEX_HOME: folder,
+      CODEX_BIN: path.join(folder, 'codex'),
+      DEEPSEEK_KEY_FILE: path.join(folder, 'deepseek.key'),
+    },
     stdio: ['ignore', 'pipe', 'inherit'],
   },
 )
@@ -184,9 +189,19 @@ try {
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.7 ' + name),
   })
+  await page.getByLabel('DeepSeek Flash').check()
+  await page.getByText('docker compose exec codex python service.py key').waitFor()
+  assert(await page.getByLabel('Файлы PDF').isDisabled())
+  await width()
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'Модель-390.png') })
+  await page.getByLabel('Codex', { exact: true }).check()
   await page.getByLabel('Файлы PDF').setInputFiles([pdf('alpha'), pdf('beta')])
   await page.getByText(/Демо Альфа · 01.11.2026 — 30.11.2026 · операций 6/).waitFor()
   await page.getByText(/Демо Бета · 01.11.2026 — 30.11.2026 · операций 3/).waitFor()
+  await page
+    .getByText(/Codex · \d+ с · токенов 200 на входе, 14 на выходе/)
+    .first()
+    .waitFor()
   await width()
   await click('Сверить выписки · 2')
   await page.getByText(/Новых операций 9/).waitFor()

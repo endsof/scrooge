@@ -16,6 +16,8 @@ services:
     environment:
       CODEX_MODEL: ${CODEX_MODEL:-}
       CODEX_EFFORT: ${CODEX_EFFORT:-low}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
+      DEEPSEEK_EFFORT: ${DEEPSEEK_EFFORT:-}
     volumes:
       - codex:/codex
 volumes:

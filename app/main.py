@@ -135,15 +135,17 @@ def rule_save(rule: ledger.Rule):
 
 
 @app.post("/api/extract/upload")
-async def extract_upload(request: Request, name: str = ""):
+async def extract_upload(request: Request, name: str = "", model: str = "codex"):
+    if model not in extract.MODELS:
+        raise ValueError("Неизвестная модель")
     data = bytearray()
     async for part in request.stream():
         data += part
         if len(data) > extract.LIMIT:
             raise ValueError("Файл больше 20 МБ")
-    if not await run_in_threadpool(extract.connected):
-        raise ValueError("Codex не подключён")
-    return {"id": await run_in_threadpool(extract.start, bytes(data), name)}
+    if not (await run_in_threadpool(extract.connected))[model]:
+        raise ValueError(f"{extract.MODELS[model]} не подключён")
+    return {"id": await run_in_threadpool(extract.start, bytes(data), name, model)}
 
 
 @app.post("/api/extract/state")

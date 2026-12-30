@@ -9,6 +9,6 @@ WORKDIR /opt/codex
 RUN useradd --system --uid 10001 fin && mkdir /codex && chown fin /codex && chmod 700 /codex
 COPY --from=codex /codex /usr/local/bin/codex
 COPY service.py .
-ENV CODEX_HOME=/codex HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+ENV CODEX_HOME=/codex DEEPSEEK_KEY_FILE=/codex/deepseek.key HOME=/tmp PYTHONDONTWRITEBYTECODE=1
 USER fin
 CMD ["python","service.py","0.0.0.0"]

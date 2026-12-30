@@ -263,7 +263,7 @@ strong {
   text-align: left;
 }
 pre {
-  overflow-x: auto;
+  white-space: pre-wrap;
   margin: 8px 0 0;
 }
 .positive,

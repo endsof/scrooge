@@ -11,8 +11,29 @@ type Part = {
   suggested: string
   notes: string[]
 }
-type Job = { id: number; label: string; status: string; progress: string; error: string; parts: Part[] }
-type State = { jobs: Job[]; accounts: string[]; connected: boolean }
+type Job = {
+  id: number
+  label: string
+  status: string
+  progress: string
+  error: string
+  model: string
+  usage: { seconds?: number; input?: number; output?: number }
+  parts: Part[]
+}
+type State = { jobs: Job[]; accounts: string[]; connected: Record<string, boolean> }
+const models: Record<string, { name: string; where: string; command: string }> = {
+  codex: {
+    name: 'Codex',
+    where: 'в OpenAI через вашу учётную запись',
+    command: 'docker compose exec codex codex login --device-auth',
+  },
+  deepseek: {
+    name: 'DeepSeek Flash',
+    where: 'в DeepSeek по вашему ключу API',
+    command: 'docker compose exec codex python service.py key',
+  },
+}
 export type Choice = { jobs: number[]; accounts: Record<string, string> }
 type Files = { transactions: string; statements: string }
 
@@ -28,6 +49,9 @@ export function Extract({
   const [state, setState] = useState<State>()
   const [names, setNames] = useState<Record<string, string>>({})
   const [sending, setSending] = useState(false)
+  const [picked, setPicked] = useState(localStorage.getItem('model') || '')
+  const model = models[picked] ? picked : 'codex'
+  const connected = !!state?.connected[model]
   const [errors, setErrors] = useState<string[]>([])
   const shown = useRef('')
   const load = () =>
@@ -71,11 +95,14 @@ export function Extract({
     const failed: string[] = []
     for (const file of files) {
       try {
-        const response = await fetch('/api/extract/upload?name=' + encodeURIComponent(file.name), {
-          method: 'POST',
-          headers: { 'X-Fin': '1', 'Content-Type': 'application/pdf' },
-          body: file,
-        })
+        const response = await fetch(
+          '/api/extract/upload?model=' + model + '&name=' + encodeURIComponent(file.name),
+          {
+            method: 'POST',
+            headers: { 'X-Fin': '1', 'Content-Type': 'application/pdf' },
+            body: file,
+          },
+        )
         if (!response.ok) throw Error((await response.json()).detail || 'Ошибка загрузки')
       } catch (e) {
         failed.push(file.name + ' — ' + (e as Error).message)
@@ -89,16 +116,33 @@ export function Extract({
     <section>
       <h2>Выписки PDF</h2>
       <p>
-        Выберите одну или несколько выписок, Codex разберёт их сам. Текст уходит в OpenAI через вашу учётную
-        запись. Имена, телефоны, номера счетов и карт перед этим заменяются метками. Сам PDF не сохраняется.
+        Выберите одну или несколько выписок, {models[model].name} разберёт их сам. Текст уходит{' '}
+        {models[model].where}. Имена, телефоны, номера счетов и карт перед этим заменяются метками. Сам PDF не
+        сохраняется.
       </p>
-      {state && !state.connected && (
+      <div className="checks" role="radiogroup" aria-label="Модель">
+        {Object.entries(models).map(([id, m]) => (
+          <label key={id}>
+            <input
+              type="radio"
+              name="model"
+              checked={model === id}
+              onChange={() => {
+                localStorage.setItem('model', id)
+                setPicked(id)
+              }}
+            />
+            {m.name}
+          </label>
+        ))}
+      </div>
+      {state && !connected && (
         <div className="notice">
-          <b>Codex не подключён.</b> Выполните один раз в папке проекта и обновите страницу
-          <pre>docker compose exec codex codex login --device-auth</pre>
+          <b>{models[model].name} не подключён.</b> Выполните один раз в папке проекта и обновите страницу
+          <pre>{models[model].command}</pre>
         </div>
       )}
-      <fieldset disabled={busy || sending || !state?.connected}>
+      <fieldset disabled={busy || sending || !connected}>
         <label>
           Файлы PDF
           <input
@@ -134,6 +178,12 @@ export function Extract({
           </div>
           {j.status === 'running' && <p aria-live="polite">{j.progress}…</p>}
           {j.status === 'failed' && <p role="alert">{j.error}</p>}
+          {j.status === 'ready' && (
+            <small>
+              {j.model} · {j.usage.seconds} с · токенов {j.usage.input?.toLocaleString('ru-RU')} на входе,{' '}
+              {j.usage.output?.toLocaleString('ru-RU')} на выходе
+            </small>
+          )}
           {j.parts.map((p) => (
             <div key={p.key}>
               <p>

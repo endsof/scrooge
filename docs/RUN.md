@@ -46,11 +46,26 @@ docker compose exec codex codex login status
 
 Модель по умолчанию выбирает Codex. Другие значения можно задать переменными `CODEX_MODEL` и `CODEX_EFFORT` в локальном файле `.env`.
 
+## Подключение DeepSeek
+
+Нужен ключ API с положительным балансом. Команда спросит его один раз и сохранит в томе `codex` с доступом только для сервиса. Ключ не нужно писать в `.env` или compose.yaml.
+
+```bash
+docker compose exec codex python service.py key
+```
+
+После этого на экране «Импорт» выберите DeepSeek Flash. По умолчанию используется `deepseek-flash` с рассуждениями `high`. Без них модель путает переводы с покупками. Другие значения задают `DEEPSEEK_MODEL` и `DEEPSEEK_EFFORT` (none, low, high, max). Один файл можно разобрать обеими моделями и сравнить время, токены и сверку.
+
+## Сервис моделей без Docker
+
 Без Docker нужны установленные `codex` и `pdftotext` из пакета poppler-utils. Сервис запускается во втором терминале, использует вход текущего пользователя и слушает только 127.0.0.1:8010. Другой адрес задаёт переменная `CODEX_URL` приложения.
 
 ```bash
+python codex/service.py key
 python codex/service.py
 ```
+
+Первая команда нужна только для DeepSeek, ключ сохраняется в `~/.config/finanalytics/deepseek.key`. Другой путь задаёт `DEEPSEEK_KEY_FILE`.
 
 ## Сценарий проверки
 

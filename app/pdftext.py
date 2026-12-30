@@ -50,8 +50,27 @@ def minor(text):
     return int(rubles * 100 + Decimal((m[2] or "0").ljust(2, "0")))
 
 
+MONEY = re.compile(r"(?<![\d.,])\d[\d  ']*[.,]\d{2}(?!\d|[.,]\d)")
+
+
+def signs(lines):
+    """Какие знаки банк печатает у операций. Остаток правее бывает со своим минусом."""
+    found = set()
+    for text in lines:
+        if re.match(r"\W{0,3}\d{1,2}[./]\d{2}", text) and (m := MONEY.search(text)):
+            before = text[: m.start()].rstrip()[-1:]
+            if before and before in "+-−–":
+                found.add("+" if before == "+" else "-")
+    return found
+
+
 def has_amount(line, amount):
     """Есть ли сумма в строке целиком, а не как хвост более длинного числа."""
+    return sign(line, amount) is not None
+
+
+def sign(line, amount):
+    """Знак перед напечатанной суммой, пустая строка без знака, None без суммы."""
     rubles, kopecks = divmod(amount, 100)
     groups = f"{rubles:,}".split(",")
     tail = rf"[.,]{kopecks:02}" if kopecks else r"(?:[.,]00?)?"
@@ -61,8 +80,9 @@ def has_amount(line, amount):
     for m in re.finditer(rf"(?<![\d.,]){body}{tail}(?!\d|[.,]\d)", line):
         # «1 540,50» не подтверждает 540,50, а «01.03.2026 120,00» подтверждает 120,00.
         if len(groups[0]) < 3 or not re.search(r"(?<![\d:.,/-])\d{1,3}[ ']$", line[: m.start()]):
-            return True
-    return False
+            before = line[: m.start()].rstrip()[-1:]
+            return "+" if before == "+" else "-" if before and before in "-−–" else ""
+    return None
 
 
 def has_date(line, day):

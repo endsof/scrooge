@@ -121,15 +121,20 @@ def codex(args):
             print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit"}}))
             return 1
     schema = Path(args[args.index("--output-schema") + 1]).read_text()
+    output = Path(args[args.index("--output-last-message") + 1])
+    output.write_text(json.dumps(reply(prompt, schema)), encoding="utf8")
+    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ""}}))
+    print(
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}})
+    )
+    return 0
+
+
+def reply(prompt, schema):
     lines = {int(n): text for n, text in re.findall(r"^(\d+)\| (.*?)\s*$", prompt, re.M)}
     if "sections" in schema:
-        answer = meta(lines)
-    else:
-        answer = rows(lines, *map(int, re.search(r"в строках с (\d+) по (\d+)", prompt).groups()))
-    output = Path(args[args.index("--output-last-message") + 1])
-    output.write_text(json.dumps(answer), encoding="utf8")
-    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ""}}))
-    return 0
+        return meta(lines)
+    return rows(lines, *map(int, re.search(r"в строках с (\d+) по (\d+)", prompt).groups()))
 
 
 if __name__ == "__main__":

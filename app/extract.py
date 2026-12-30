@@ -1,4 +1,4 @@
-"""Разбор выписок через Codex. Модель читает текст, а числа и даты проверяет код."""
+"""Разбор выписок внешней моделью. Модель читает текст, а числа и даты проверяет код."""
 
 import csv
 import hashlib
@@ -13,6 +13,7 @@ import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import partial
 from http.client import HTTPException
 
 from . import aliases, db, ledger, pdftext
@@ -23,21 +24,23 @@ CHUNK = 60
 AHEAD = 15
 HEADER = 45
 BLOCK = 14
-# Чуть больше, чем сам сервис ждёт Codex.
+# Чуть больше, чем сам сервис ждёт модель.
 TIMEOUT = 630
-# Одновременных обращений к Codex на всё приложение.
-PARALLEL = 5
-SLOTS = threading.Semaphore(PARALLEL)
+MODELS = {"codex": "Codex", "deepseek": "DeepSeek Flash"}
+# Одновременных обращений на всё приложение. Codex запускает процесс, DeepSeek только ждёт ответ.
+PARALLEL = {"codex": 5, "deepseek": 20}
+ATTEMPTS = 3
+SLOTS = {model: threading.Semaphore(n) for model, n in PARALLEL.items()}
 # Свой контейнер рядом, поэтому системный прокси не нужен.
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-class CodexError(Exception):
+class ModelError(Exception):
     """Причина для владельца. Текст выписки сюда не попадает."""
 
 
 def call(path, timeout, body=None):
-    """Обращение к сервису Codex. Код сервиса лежит в codex/service.py."""
+    """Обращение к сервису моделей. Его код лежит в codex/service.py."""
     request = urllib.request.Request(
         os.getenv("CODEX_URL", "http://127.0.0.1:8010") + path,
         None if body is None else json.dumps(body).encode(),
@@ -50,32 +53,55 @@ def call(path, timeout, body=None):
         try:
             reason = str(json.loads(exc.read(LIMIT))["error"])[:400]
         except (ValueError, KeyError, TypeError):
-            reason = "Сервис Codex вернул ошибку"
-        raise CodexError(reason) from None
+            reason = "Сервис моделей вернул ошибку"
+        raise ModelError(reason) from None
     except (OSError, HTTPException, ValueError):
-        raise CodexError("Сервис Codex не отвечает") from None
+        raise ModelError("Сервис моделей не отвечает") from None
 
 
-def ask(prompt, schema):
-    with SLOTS:
-        try:
-            return call("/ask", TIMEOUT, dict(prompt=prompt, schema=schema))["answer"]
-        except CodexError:
-            state["at"] = 0.0
-            raise
+def fits(value, schema):
+    """Не каждая модель строго соблюдает схему ответа, поэтому проверяем сами."""
+    if schema["type"] == "object":
+        fields = schema["properties"]
+        return (
+            isinstance(value, dict)
+            and value.keys() >= fields.keys()
+            and all(fits(value[f], kind) for f, kind in fields.items())
+        )
+    if schema["type"] == "array":
+        return isinstance(value, list) and all(fits(item, schema["items"]) for item in value)
+    if schema["type"] == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, str) and value in schema.get("enum", [value])
 
 
-state = {"at": 0.0, "ready": False}
+def ask(prompt, schema, model="codex", usage=None):
+    with SLOTS[model]:
+        for _ in range(2):
+            try:
+                reply = call("/ask", TIMEOUT, dict(prompt=prompt, schema=schema, model=model))
+            except ModelError:
+                state["at"] = 0.0
+                raise
+            if usage is not None:
+                usage.append(reply["tokens"])
+            if fits(reply["answer"], schema):
+                return reply["answer"]
+    raise ModelError("Модель дважды ответила не в том виде")
+
+
+state = {"at": 0.0, "ready": {}}
 
 
 def connected():
+    """Какие модели готовы к работе."""
     if time.monotonic() - state["at"] > 20 or not state["at"]:
         try:
-            ready = call("/status", 25)["ready"]
-        except CodexError:
-            ready = False
+            ready = call("/status", 25)
+        except ModelError:
+            ready = {}
         state.update(at=time.monotonic(), ready=ready)
-    return state["ready"]
+    return {model: bool(state["ready"].get(model)) for model in MODELS}
 
 
 def shape(**fields):
@@ -177,8 +203,9 @@ ROWS_PROMPT = (
 Операция может занимать несколько строк и переходить на следующую страницу. Одинаковые платежи — \
 разные операции, не объединяй их. Итоги, заголовки и остатки операциями не являются.
 
-- line — номер строки, с которой начинается операция.
-- date — дата операции. date_basis — operation. Если напечатана только дата проводки или обработки, \
+- line — номер строки, с которой начинается операция. Если у операции две или три строки, например \
+сумма в первой, а описание во второй, это одна запись с описанием из всех её строк.
+- date — дата операции в виде YYYY-MM-DD, она есть у каждой операции. date_basis — operation. Если напечатана только дата проводки или обработки, \
 укажи её и booking.
 - time — HH:MM или HH:MM:SS. posted_date — дата проводки или обработки, если она напечатана отдельно.
 - direction — in для зачисления на счёт, out для списания. Смотри на знак, колонку и смысл.
@@ -189,8 +216,9 @@ ROWS_PROMPT = (
 - description — описание операции одной строкой, без дат, сумм и остатка. Сохраняй слова «отмена» и \
 «возврат», а у переводов — метки получателя, отправителя, счёта и телефона.
 - hint — смысл операции. expense — оплата товаров и услуг, в том числе по QR и СБП. refund — возврат \
-покупки. transfer — любой перевод между счетами и людьми, пополнение счёта, отмена или возврат \
-перевода. card_payment — погашение кредитной карты. loan_payment — платёж по кредиту. loan_received — \
+покупки. transfer — любой перевод между счетами и людьми, пополнение счёта или карты, отмена или \
+возврат перевода, даже если банк назвал категорию оплатой. card_payment — только погашение долга \
+кредитной карты. loan_payment — платёж по кредиту. loan_received — \
 выдача кредита. cash — наличные. fee — комиссия или плата банку. interest — уплаченные проценты. \
 income — зарплата и другие доходы, полученные проценты. cashback, savings, investment — по названию. \
 Если смысл неясен, unknown.
@@ -249,19 +277,21 @@ def outline(lines):
 def sections(answer, lines):
     found = sorted(answer["sections"], key=lambda s: s["first_line"])
     if not found:
-        raise CodexError("Не найден счёт с операциями")
+        raise ModelError("Не найден счёт с операциями")
     if len(found) == 1:
         found[0].update(first_line=1, last_line=len(lines))
     previous = 0
     for s in found:
         if not previous < s["first_line"] <= s["last_line"] <= len(lines):
-            raise CodexError("Не удалось разделить документ по счетам")
+            raise ModelError("Не удалось разделить документ по счетам")
         previous = s["last_line"]
     return found
 
 
 def check(row, block, section):
     """Проблемы строки, из-за которых ей нельзя верить."""
+    if not any(pdftext.MONEY.search(text) for _, text in block):
+        return "это продолжение предыдущей операции, а не отдельная операция. Объедини их"
     if not printed(row["amount"], block):
         return "суммы нет в тексте операции"
     if not calendar(row["date"], section):
@@ -269,6 +299,25 @@ def check(row, block, section):
     if row["time"] and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?", row["time"]):
         return "неверное время"
     return ""
+
+
+def settle(row, block, section):
+    """Дату и знак берём из напечатанного, если модель записала их иначе."""
+    if m := re.fullmatch(r"(\d{1,2})[./](\d{1,2})[./](\d{4})", row["date"].strip()):
+        row["date"] = f"{m[3]}-{m[2]:0>2}-{m[1]:0>2}"
+    elif not row["date"].strip():
+        # Строка операции начинается с её даты. Две разные даты в строке не угадываем.
+        days = set(re.findall(r"(?<!\d)(\d\d)\.(\d\d)\.(\d{4})(?!\d)", block[0][1]))
+        if len(days) == 1:
+            row["date"] = "-".join(reversed(days.pop()))
+    amount = pdftext.minor(row["amount"])
+    if amount is not None:
+        found = [s for _, text in block if (s := pdftext.sign(text, amount)) is not None]
+        if found and found[0]:
+            row["direction"] = "in" if found[0] == "+" else "out"
+        elif found and len(marks := pdftext.signs(text for _, text in section)) == 1:
+            # Банк отмечает знаком только одно направление, у этой суммы знака нет.
+            row["direction"] = "out" if marks == {"+"} else "in"
 
 
 def missed(lines, first, last, rows):
@@ -293,8 +342,8 @@ def missed(lines, first, last, rows):
     ]
 
 
-def rows_of(lines, masked, section, context, first, last, step):
-    """Операции одного фрагмента. При замечаниях один повторный запрос."""
+def rows_of(request, lines, masked, section, context, first, last, step):
+    """Операции одного фрагмента. При замечаниях запрос повторяется."""
     top = section["first_line"]
     head = masked[top - 1 : min(top - 1 + HEADER, first - 1)]
     prompt = ROWS_PROMPT.format(first=first, last=last, **context) + framed(
@@ -303,24 +352,27 @@ def rows_of(lines, masked, section, context, first, last, step):
     )
     area = lines[top - 1 : section["last_line"]]
     remarks = ""
-    for attempt in range(2):
-        answer = ask(prompt + remarks, ROWS)["rows"]
+    for attempt in range(ATTEMPTS):
+        answer = request(prompt + remarks, ROWS)["rows"]
         rows = sorted((r for r in answer if first <= r["line"] <= last), key=lambda r: r["line"])
         starts = [r["line"] for r in rows]
         problems = {}
         for n, r in enumerate(rows):
             end = starts[n + 1] - 1 if n + 1 < len(rows) else section["last_line"]
             r["end"] = max(r["line"], min(end, r["line"] + BLOCK))
-            fault = check(r, lines[r["line"] - 1 : r["end"]], area)
+            block = lines[r["line"] - 1 : r["end"]]
+            settle(r, block, area)
+            fault = check(r, block, area)
             if starts.count(r["line"]) > 1:
                 fault = "две операции в одной строке"
             if fault:
                 problems[r["line"]] = fault
         skipped = missed(lines, first, last, rows)
-        if attempt or not (problems or skipped):
+        if attempt == ATTEMPTS - 1 or not (problems or skipped):
             step()
             return rows, problems, skipped
-        remarks = "\nВ прошлом ответе были ошибки. Проверь строки и верни полный список заново.\n"
+        remarks = "\nВ прошлом ответе были ошибки. Проверь строки и верни полный список заново. "
+        remarks += "Дату пиши в виде YYYY-MM-DD.\n"
         remarks += "\n".join(f"Строка {n} — {fault}" for n, fault in problems.items())
         remarks += "\n".join(f"\nСтрока {n} похожа на пропущенную операцию" for n in skipped)
 
@@ -387,7 +439,7 @@ def statement(s, rows, issues, pages, lines, masker, name):
         days = [r["date"] for r in rows]
         start, end = start or min(days), end or max(days)
     else:
-        raise CodexError("В выписке не найдены операции и период")
+        raise ModelError("В выписке не найдены операции и период")
     # Многие банки валюту рублёвого счёта не печатают.
     if s["currency"].strip().upper() not in ("", "RUB", "RUR", "₽"):
         issues.append(dict(page=None, row_no=None, message="Поддерживаются только рублёвые счета"))
@@ -451,14 +503,16 @@ def unify(rows, merchants):
                 r["merchant"] = best
 
 
-def extract(data, masker, merchants, prefix, progress=lambda text: None):
+def extract(data, masker, merchants, prefix, progress=lambda text: None, model="codex", usage=None):
+    request = partial(ask, model=model, usage=usage)
     pages, lines = pdftext.read(data)
-    masked = [(page, masker.hide(text)) for page, text in lines]
+    hidden = masker.hide_lines([text for _, text in lines])
+    masked = [(page, text) for (page, _), text in zip(lines, hidden, strict=True)]
     context = dict(
         categories=", ".join(CATEGORIES), merchants=masker.hide(merchants) or "Пока пуст"
     )
     progress("Определяем счёт и период")
-    found = sections(ask(META_PROMPT + outline(masked), META), lines)
+    found = sections(request(META_PROMPT + outline(masked), META), lines)
     tasks = [
         (n, s, first, min(first + CHUNK - 1, s["last_line"]))
         for n, s in enumerate(found)
@@ -472,9 +526,11 @@ def extract(data, masker, merchants, prefix, progress=lambda text: None):
             progress(f"Разбираем операции · часть {done[0]} из {len(tasks)}")
 
     progress(f"Разбираем операции · часть 0 из {len(tasks)}")
-    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+    with ThreadPoolExecutor(max_workers=PARALLEL[model]) as pool:
         parts = list(
-            pool.map(lambda t: rows_of(lines, masked, t[1], context, t[2], t[3], step), tasks)
+            pool.map(
+                lambda t: rows_of(request, lines, masked, t[1], context, t[2], t[3], step), tasks
+            )
         )
     result = []
     for n, s in enumerate(found):
@@ -520,30 +576,69 @@ def store(conn, result, masker):
     return result
 
 
-def work(job, data):
+def money(minor):
+    return f"{minor // 100:,}".replace(",", " ") + f",{minor % 100:02}"
+
+
+def verdict(result):
+    """Почему разбор нельзя импортировать. Такой файл можно сразу разобрать ещё раз."""
+    for s in result:
+        m = s["manifest"]
+        wrong = [i for i in m["issues"] if i["row_no"]]
+        if wrong:
+            pages = ", ".join(map(str, sorted({i["page"] for i in wrong})))
+            return f"Модель ошиблась в операциях · {len(wrong)}, страницы {pages}"
+        if m["issues"]:
+            return m["issues"][0]["message"]
+        amounts = [r["amount_minor"] for r in s["rows"]]
+        for title, total, found in (
+            ("Приход", m["credits_minor"], sum(a for a in amounts if a > 0)),
+            ("Списание", m["debits_minor"], -sum(a for a in amounts if a < 0)),
+        ):
+            if total is not None and total != found:
+                return f"{title} не сходится с итогом выписки на {money(abs(total - found))} ₽"
+    return ""
+
+
+def work(job, data, model):
+    began, usage = time.monotonic(), []
     try:
         with db.session() as conn:
             merchants = directory(conn)
             masker = aliases.Masker(aliases.load(conn))
         result = extract(
-            data, masker, merchants, f"pdf{job}", lambda text: update(job, progress=text)
+            data,
+            masker,
+            merchants,
+            f"pdf{job}",
+            lambda text: update(job, progress=text),
+            model,
+            usage,
         )
+        if reason := verdict(result):
+            raise ModelError(reason + ". Выберите файл ещё раз или другую модель")
         with db.session(True) as conn:
             result = store(conn, result, masker)
-        update(job, status="ready", progress="", result=json.dumps(result))
-    except (CodexError, ValueError) as exc:
+        spent = dict(
+            seconds=round(time.monotonic() - began),
+            input=sum(t[0] for t in usage),
+            output=sum(t[1] for t in usage),
+        )
+        update(job, status="ready", progress="", result=json.dumps(result), usage=json.dumps(spent))
+    except (ModelError, ValueError) as exc:
         update(job, status="failed", progress="", error=str(exc))
     except Exception as exc:
         # Подробности могут содержать текст выписки, поэтому называем только вид ошибки.
         update(job, status="failed", progress="", error=f"Сбой разбора · {type(exc).__name__}")
 
 
-def start(data, label):
+def start(data, label, model="codex"):
     if len(data) > LIMIT:
         raise ValueError("Файл больше 20 МБ")
     if not data.startswith(b"%PDF-"):
         raise ValueError("Это не PDF")
-    digest = hashlib.sha256(data).hexdigest()
+    # Для сравнения один и тот же файл можно разобрать каждой моделью.
+    digest = hashlib.sha256(data if model == "codex" else model.encode() + data).hexdigest()
     with db.session(True) as conn:
         old = conn.execute("SELECT id,status FROM extractions WHERE digest=?", (digest,)).fetchone()
         if old and old["status"] != "failed":
@@ -554,10 +649,11 @@ def start(data, label):
         if old:
             conn.execute("DELETE FROM extractions WHERE id=?", (old["id"],))
         job = conn.execute(
-            "INSERT INTO extractions(digest,label,status,progress) VALUES(?,?,'running','Читаем PDF')",
-            (digest, label.strip()[:200] or "Выписка"),
+            """INSERT INTO extractions(digest,label,model,status,progress)
+            VALUES(?,?,?,'running','Читаем PDF')""",
+            (digest, label.strip()[:200] or "Выписка", model),
         ).lastrowid
-    threading.Thread(target=work, args=(job, data), daemon=True).start()
+    threading.Thread(target=work, args=(job, data, model), daemon=True).start()
     return job
 
 
@@ -594,7 +690,8 @@ def overview(conn):
                 )
             )
         jobs.append(
-            {f: job[f] for f in ("id", "label", "status", "progress", "error")} | {"parts": parts}
+            {f: job[f] for f in ("id", "label", "status", "progress", "error")}
+            | {"parts": parts, "model": MODELS[job["model"]], "usage": json.loads(job["usage"])}
         )
     accounts = [r[0] for r in conn.execute("SELECT id FROM accounts ORDER BY id")]
     return dict(jobs=jobs, accounts=accounts)

@@ -356,7 +356,8 @@ def learn(db, t, other):
     known = aliases.load(db)
     row = t["sources"][0]["row"]
     names = aliases.labels(row["description"] + row.get("merchant", "")) & known.keys()
-    fresh = [n for n in names if not known[n]["own"] and not known[n]["account"]]
+    # Длинные номера бывают номерами операций. Свои счета и договоры известны из заголовков.
+    fresh = [n for n in names if not known[n]["own"] and known[n]["kind"] in ("ЛИЦО", "ТЕЛЕФОН")]
     aliases.assign(db, fresh, other)
 
 

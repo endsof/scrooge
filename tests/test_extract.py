@@ -3,17 +3,21 @@ import os
 import re
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 from app import aliases, db, extract, ledger, pdftext
 from app.importer import Upload, process
 from codex import service
+
+from .fake_codex import reply
 
 FAKE = Path(__file__).with_name("fake_codex.py")
 A, B = b"%PDF-1.7 alpha", b"%PDF-1.7 beta"
@@ -40,6 +44,8 @@ class Extract(unittest.TestCase):
             FIN_DB=str(self.root / "test.db"),
             CODEX_URL=self.url,
             CODEX_HOME=str(self.root),
+            DEEPSEEK_KEY_FILE=str(self.root / "deepseek.key"),
+            DEEPSEEK_URL="http://127.0.0.1:9",
             CODEX_BIN=str(self.root / "codex"),
             PATH=f"{self.root}:{os.environ['PATH']}",
         )
@@ -51,8 +57,8 @@ class Extract(unittest.TestCase):
         with db.session() as c:
             return extract.overview(c)
 
-    def parse(self, data):
-        job = extract.start(data, "выписка.pdf")
+    def parse(self, data, model="codex"):
+        job = extract.start(data, "выписка.pdf", model)
         for _ in range(200):
             found = next(j for j in self.state()["jobs"] if j["id"] == job)
             if found["status"] != "running":
@@ -164,12 +170,96 @@ class Extract(unittest.TestCase):
         with patch.dict(os.environ, CODEX_BIN="/нет/codex"):
             self.assertIn("не установлен", self.parse(A)["error"])
 
+    def deepseek(self, *replies):
+        """Местный сервер вместо DeepSeek. Каждому запросу отвечает по очереди, затем правильно."""
+        queue, seen = list(replies), []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((self.headers["Authorization"], body))
+                code, text, status = queue.pop(0) if queue else (200, None, "completed")
+                if text is None:
+                    text = json.dumps(reply(body["input"], json.dumps(body["text"])))
+                data = dict(
+                    status=status,
+                    output=[
+                        dict(type="reasoning", content=[dict(type="output_text", text="мысли")]),
+                        dict(type="message", content=[dict(type="output_text", text=text)]),
+                    ],
+                    usage=dict(input_tokens=1000, output_tokens=50),
+                )
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
+            def log_message(self, *args):
+                pass
+
+        fake = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=fake.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(fake.server_close)
+        self.addCleanup(fake.shutdown)
+        os.environ["DEEPSEEK_URL"] = f"http://127.0.0.1:{fake.server_port}/responses"
+        return seen
+
+    def test_deepseek(self):
+        with patch("getpass.getpass", return_value="два слова"):
+            self.assertRaises(SystemExit, service.save_key)
+        self.assertIn("ключ", self.parse(A, "deepseek")["error"])
+        with patch("getpass.getpass", return_value=" sk-test "), patch("builtins.print"):
+            service.save_key()
+        self.assertEqual(service.key_file().stat().st_mode & 0o777, 0o600)
+        extract.state["at"] = 0.0
+        self.assertTrue(extract.connected()["deepseek"])
+        seen = self.deepseek()
+        job = self.parse(A, "deepseek")
+        self.assertEqual((job["error"], job["model"]), ("", "DeepSeek Flash"))
+        self.assertEqual(job["usage"] | {"seconds": 0}, dict(seconds=0, input=2000, output=100))
+        self.assertEqual({s[0] for s in seen}, {"Bearer sk-test"})
+        self.assertEqual({s[1]["model"] for s in seen}, {"deepseek-flash"})
+        self.assertEqual(seen[0][1]["reasoning"], {"effort": "high"})
+        self.assertNotIn("tools", seen[0][1])
+        self.assertNotIn("Мария", json.dumps(seen, ensure_ascii=False))
+        # Тот же файл разбирают обе модели, результаты совпадают.
+        other = self.parse(A)
+        self.assertNotEqual(other["id"], job["id"])
+        self.assertEqual(other["usage"] | {"seconds": 0}, dict(seconds=0, input=200, output=14))
+        self.load([other])
+        with db.session() as c:
+            choice = extract.Choice(
+                jobs=[job["id"]], accounts={job["parts"][0]["key"]: "Демо Альфа · дебетовая *1111"}
+            )
+            self.assertEqual(process(c, Upload(**extract.build(c, choice)))["new_transactions"], 0)
+
+    def test_deepseek_failures(self):
+        service.key_file().write_text("sk-test")
+        ok = "completed"
+        for replies, text in (
+            ([(401, "sk-test", ok)], "не принял ключ"),
+            ([(402, "", ok)], "закончились деньги"),
+            ([(429, "", ok)] * 3, "ограничил"),
+            ([(200, "{", ok)], "неполный"),
+            ([(200, "{}", "incomplete")], "неполный"),
+            ([(200, '{"sections":[{}]}', ok)] * 2, "не в том виде"),
+        ):
+            self.deepseek(*replies)
+            with patch.object(service, "PAUSE", 0):
+                error = self.parse(A, "deepseek")["error"]
+            self.assertIn(text, error)
+            self.assertNotIn("sk-test", error)
+        # Разовые сбои не мешают.
+        self.deepseek((503, "", ok), (200, '{"sections":1}', ok))
+        with patch.object(service, "PAUSE", 0):
+            self.assertEqual(self.parse(A, "deepseek")["status"], "ready")
+
     def test_service(self):
-        self.assertTrue(extract.connected())
+        self.assertEqual(extract.connected(), {"codex": True, "deepseek": False})
         # Чужой запрос без заголовка, лишний путь и неполное тело до Codex не доходят.
         for path, headers, body in (
-            ("/ask", {}, b'{"prompt":"x","schema":{}}'),
-            ("/other", {"X-Fin": "1"}, b'{"prompt":"x","schema":{}}'),
+            ("/ask", {}, b'{"prompt":"x","schema":{},"model":"codex"}'),
+            ("/other", {"X-Fin": "1"}, b'{"prompt":"x","schema":{},"model":"codex"}'),
+            ("/ask", {"X-Fin": "1"}, b'{"prompt":"x","schema":{},"model":"gpt"}'),
             ("/ask", {"X-Fin": "1"}, b'{"prompt":"x"}'),
             ("/ask", {"X-Fin": "1"}, b"[]"),
         ):
@@ -181,15 +271,15 @@ class Extract(unittest.TestCase):
         # Сервис остановлен. Приложение работает, а выписку можно выбрать ещё раз.
         with patch.dict(os.environ, CODEX_URL="http://127.0.0.1:9"):
             self.assertIn("не отвечает", self.parse(A)["error"])
-            self.assertFalse(extract.connected())
+            self.assertFalse(any(extract.connected().values()))
         self.assertEqual(self.parse(A)["status"], "ready")
 
     def wrong(self, change):
         """Разбор, в котором модель каждый раз ошибается одинаково."""
         real, prompts = extract.ask, []
 
-        def ask(prompt, schema):
-            answer = real(prompt, schema)
+        def ask(prompt, schema, **rest):
+            answer = real(prompt, schema, **rest)
             if "rows" in answer:
                 prompts.append(prompt)
                 change(answer["rows"])
@@ -204,7 +294,7 @@ class Extract(unittest.TestCase):
             rows[0]["amount"] = "1 250,60"
 
         result, prompts = self.wrong(amount)
-        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(prompts), extract.ATTEMPTS)
         self.assertIn("суммы нет в тексте", prompts[1])
         self.assertIn("Суммы нет", result["manifest"]["issues"][0]["message"])
 
@@ -226,6 +316,63 @@ class Extract(unittest.TestCase):
             ("", "", None, ""),
         )
         self.assertIn("Даты нет", result["manifest"]["issues"][0]["message"])
+
+    def test_printed_date_and_sign_win(self):
+        """Ошибки, которые DeepSeek сделал в двухстрочной выписке."""
+
+        def formats(rows):
+            rows[0]["date"] = "02.11.2026"
+            rows[1]["date"] = ""
+            for r in rows:
+                r["direction"] = "in"
+
+        result, prompts = self.wrong(formats)
+        self.assertEqual((len(prompts), result["manifest"]["issues"]), (1, []))
+        self.assertEqual([r["date"] for r in result["rows"][:2]], ["2026-11-02", "2026-11-03"])
+        self.assertEqual([r["amount_minor"] > 0 for r in result["rows"]], [False] * 5 + [True])
+        self.assertEqual(extract.verdict([result]), "")
+
+        # Плюс стоит только у зачислений, списания напечатаны без знака.
+        page = [
+            (1, "01.11.2026 Кафе  120,00  -9 120,00"),
+            (1, "02.11.2026 Возврат  +500,00  -80,00"),
+        ]
+        rows = [dict(date="2026-11-01", amount=a, direction="in") for a in ("120,00", "500,00")]
+        for row, line in zip(rows, page, strict=True):
+            extract.settle(row, [line], page)
+        self.assertEqual([r["direction"] for r in rows], ["out", "in"])
+        # Без знаков во всей выписке решает модель, две разные даты код не угадывает.
+        row = dict(date="", amount="120,00", direction="in")
+        line = (1, "01.11.2026 02.11.2026 Кафе  120,00")
+        extract.settle(row, [line], [line])
+        self.assertEqual((row["date"], row["direction"]), ("", "in"))
+        # Вторая строка операции содержит дату и код, но не сумму.
+        second = dict(date="2026-11-01", time="", amount="")
+        fault = extract.check(second, [(1, "01.11.2026 100037  KOFE DOMA")], page)
+        self.assertIn("продолжение", fault)
+
+    def test_bad_answer_can_be_repeated(self):
+        real = extract.ask
+
+        def ask(prompt, schema, **rest):
+            answer = real(prompt, schema, **rest)
+            if "rows" in answer:
+                change(answer["rows"])
+            return answer
+
+        def date(rows):
+            rows[0]["date"] = "2026-12-25"
+
+        def lost(rows):
+            del rows[4:]
+
+        for change, text in ((date, "ошиблась в операциях · 1, страницы 1"), (lost, "Приход")):
+            with patch.object(extract, "ask", ask):
+                job = self.parse(A)
+            self.assertEqual(job["status"], "failed")
+            self.assertIn(text, job["error"])
+        # Неудачный разбор не запоминается, следующий выбор файла запускает его заново.
+        self.assertEqual(self.parse(A)["status"], "ready")
 
     def test_one_name_per_description(self):
         def rows(*names, text="KINOTEATR ZVEZDA", hint="expense"):
@@ -265,6 +412,76 @@ class Extract(unittest.TestCase):
         self.assertEqual(len({m.hide(p).strip() for p in cards}), 1)
         for line in ("05.10.2026 12:30  1 540,50", "8 912 345,67", "OZON 1 234 567,00", "· 2026"):
             self.assertEqual(m.hide(line), line)
+
+    def test_wrapped_names_and_phones(self):
+        """Описание переносится в узкой колонке между датой и суммой при любой ширине."""
+        people = (
+            ("КРЫЛОВА", "МАРИЯ", "СЕРГЕЕВНА"),
+            ("Петрович", "Иван", "Ильич"),
+            ("Ким", "Анна", "Юрьевна"),
+            ("Юсупов", "Тимур", "Маратович"),
+            ("Белозерская", "Александра", "Константиновна"),
+        )
+        texts = (
+            "Переводы через СБП. {f} {i} {o}",
+            "Прочие переводы. Для перечисления в банк Демо для зачисления {f} {i} {o} по номеру "
+            "телефона 79120001122. Без НДС",
+            "Перевод A123 через СБП. Отправитель: {i} {o} {k}. Без НДС.",
+            "Входящий перевод СБП, {i} {o} {k}., +7 912 000-11-22, Демобанк",
+            "Перевод для {k}. {i} {o}. Операция по карте",
+        )
+        for family, first, middle in people:
+            for text in texts:
+                full = text.format(f=family, i=first, o=middle, k=family[0])
+                for width in range(max(12, len(middle)), 90):
+                    rows = textwrap.wrap(full, width)
+                    # Дата, время и сумма стоят на разных строках ячейки, иногда вплотную.
+                    left = ["03.11.2026", "14:30"] + [""] * len(rows)
+                    lines = [
+                        f"{a:<11}{t:<{width}} {'-5 000,00 ₽' if n == 0 else ''}".rstrip()
+                        for n, (a, t) in enumerate(zip(left, rows, strict=False))
+                    ]
+                    m = aliases.Masker()
+                    done = "\n".join(m.hide_lines([*lines, "04.11.2026 Оплата в ЛЕНТА  -120,00 ₽"]))
+                    note = f"{width}\n" + "\n".join(lines) + "\n\n" + done
+                    for part in (family, first, middle, "912", "11-22"):
+                        self.assertNotIn(part.casefold(), done.casefold(), note)
+                    self.assertIn("-5 000,00 ₽", done, note)
+                    self.assertIn("ЛЕНТА", done, note)
+                    # Разорванное имя получает ту же метку, что и целое.
+                    # «Петрович» похоже на отчество, такая фамилия может получить свою метку.
+                    if family != "Петрович":
+                        whole = m.hide(f"{family} {first} {middle}").strip()
+                        self.assertIn(whole, done, note)
+                        self.assertEqual(done.count("[ЛИЦО"), 1, note)
+
+        # Колонка уже самого слова, поэтому отчество разорвано посередине.
+        lines = ["для зачисления", "Белозерская", "Александра", "Константинов", "на. Без НДС"]
+        done = aliases.Masker().hide_lines(lines)
+        self.assertEqual([x.strip() for x in done], [lines[0], "[ЛИЦО1]", "", "", ". Без НДС"])
+
+    def test_masking_keeps_ordinary_text(self):
+        lines = [
+            "Дата        Описание операции               Сумма",
+            "03.11.2026  Оплата в Красное и Белое        -540,00 ₽",
+            "03:39       Уфа Россия",
+            "04.11.2026  Кафе Восточка                   8 912,00 ₽",
+            "05.11.2026  Пополнение. Система быстрых     +4 504.01 ₽",
+            "11:04       платежей",
+            "06.11.2026  Перевод Сбербанк Онлайн         -10,00",
+            "07.11.2026  Яндекс Такси                    -20,00",
+        ]
+        self.assertEqual(aliases.Masker().hide_lines(lines), lines)
+        m = aliases.Masker()
+        done = m.hide_lines(
+            [
+                "Владелец: КРЫЛОВА МАРИЯ СЕРГЕЕВНА",
+                "01.11.2026  Перевод Мария Крылова       -1,00",
+                "02.11.2026  КРЫЛОВА МАРИЯ СЕРГЕЕВНА     -2,00",
+                "03.11.2026  ПЕТРОВ ИВАН ИЛЬИЧ           -3,00",
+            ]
+        )
+        self.assertEqual([re.findall(r"ЛИЦО\d+", x) for x in done], [["ЛИЦО1"]] * 3 + [["ЛИЦО2"]])
 
     def test_printed_amounts(self):
         for line, amount, expected in (
