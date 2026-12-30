@@ -9,7 +9,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import aliases, db, extract, importer, ledger, trips
+from . import aliases, db, extract, importer, insights, ledger, trips
 from .contract import Model, Positive
 from .report import Filters, dashboard
 
@@ -18,6 +18,7 @@ from .report import Filters, dashboard
 async def lifespan(app):
     db.migrate()
     extract.interrupted()
+    insights.interrupted()
     yield
 
 
@@ -170,6 +171,20 @@ def extract_finish(choice: extract.Choice):
 def extract_remove(job: int):
     with db.session(True) as conn:
         extract.remove(conn, job)
+
+
+@app.post("/api/insights/state")
+def insights_state(filters: Filters):
+    with db.session() as conn:
+        state = insights.view(conn, filters)
+    return state | {"connected": extract.connected()}
+
+
+@app.post("/api/insights/start")
+def insights_start(body: insights.Start):
+    if not extract.connected()[body.model]:
+        raise ValueError(f"{extract.MODELS[body.model]} не подключён")
+    return {"id": insights.start(body)}
 
 
 class Own(Model):

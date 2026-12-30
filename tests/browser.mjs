@@ -340,24 +340,48 @@ try {
   await width()
   await click('Подтвердить выбранные · 2')
   await page.getByText(/Вероятные пары/).waitFor({ state: 'detached' })
+  // Инсайты · сводка до отправки, ответ модели, переход от числа к операциям, другой период.
+  await nav('Инсайты')
+  await page.getByText('Что уйдёт в модель').click()
+  assert.match(await page.locator('.sent').innerText(), /Расходы: после возвратов \{F\d+\} = 19 911 ₽/)
+  assert.doesNotMatch(await page.locator('.sent').innerText(), /Горы зимой|Мария/)
+  await width()
+  await click('Составить выводы')
+  await page.getByRole('heading', { name: 'Продукты 24 — главный магазин' }).waitFor()
+  assert.equal(await page.getByText(/100.?500/).count(), 0)
+  await page.getByText(/3 вывода отброшено/).waitFor()
+  await width()
+  if (process.env.SHOTS)
+    await page.screenshot({ path: path.join(process.env.SHOTS, 'Инсайты-390.png'), fullPage: true })
+  await page.locator('.insights .link').first().click()
+  await page.getByRole('heading', { name: 'Продукты 24', exact: true }).waitFor()
+  await page.getByText(/Операций · 2 · Вклад в расходы/).waitFor()
+  await click('← К инсайтам')
+  await page.getByRole('heading', { name: 'Главное' }).waitFor()
+  await click('Ноя')
+  await page.getByText(/составлены для другого набора данных/).waitFor()
+  await click('Весь период')
+  await page.getByText(/составлены для другого набора данных/).waitFor({ state: 'detached' })
   await nav('Обзор')
   await total(19911)
-  await page.setViewportSize({ width: 1280, height: 850 })
-  await width()
+  for (const size of [700, 820, 1040, 1280]) {
+    await page.setViewportSize({ width: size, height: 850 })
+    await width()
+  }
   if (process.env.SHOTS) {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.screenshot({ path: path.join(process.env.SHOTS, 'Обзор-390.png'), fullPage: true })
     await page.setViewportSize({ width: 1280, height: 850 })
     await click('Разбор поездки')
     await page.screenshot({ path: path.join(process.env.SHOTS, 'Поездка.png'), fullPage: true })
-    for (const name of ['Обзор', 'Продавцы', 'На разбор']) {
+    for (const name of ['Обзор', 'Инсайты', 'Продавцы', 'На разбор']) {
       await nav(name)
       await page.screenshot({ path: path.join(process.env.SHOTS, name + '.png'), fullPage: true })
     }
   }
   assert.deepEqual(errors, [])
   console.log(
-    'Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, обзор, поездка, PDF, 1280 px',
+    'Пройдено · импорт, 390 px, пары, правка, пересечение, откат, подсказки, правила, обзор, поездка, PDF, инсайты, 1280 px',
   )
 } finally {
   await browser?.close()

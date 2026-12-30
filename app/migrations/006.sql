@@ -1,0 +1,6 @@
+CREATE TABLE insights(
+ id INTEGER PRIMARY KEY, digest TEXT NOT NULL, scope TEXT NOT NULL, model TEXT NOT NULL,
+ status TEXT NOT NULL, error TEXT DEFAULT '', result TEXT, usage TEXT NOT NULL DEFAULT '{}',
+ created TEXT DEFAULT CURRENT_TIMESTAMP
+);
+PRAGMA user_version=6;

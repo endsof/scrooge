@@ -829,6 +829,57 @@ pre {
   margin: 8px 0 0;
 }
 
+/* Инсайты */
+.insights {
+  columns: 2;
+  column-gap: 16px;
+}
+.insights section {
+  break-inside: avoid;
+}
+.insights h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--dark);
+}
+.insights section > div {
+  padding-top: 14px;
+}
+.insights section > div + div {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.insights p,
+.lead p {
+  margin: 6px 0 0;
+  line-height: 1.6;
+}
+.insights .link,
+.lead .link {
+  display: inline;
+  min-height: 0;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.lead {
+  background: var(--light);
+  border-color: #cfe9e0;
+}
+.lead p {
+  font-size: 1.12rem;
+}
+.insights + .footnote {
+  margin: 0 0 16px;
+  padding: 0 4px;
+  border: none;
+}
+.sent {
+  max-height: 340px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
 /* Поездки */
 .banner {
   position: relative;
@@ -1278,9 +1329,12 @@ dialog h3 + p {
     margin: 0 -14px 14px;
     padding: 12px 14px;
   }
+  .insights {
+    columns: 1;
+  }
   nav {
     display: grid;
-    grid-template-columns: repeat(3, auto);
+    grid-template-columns: repeat(4, auto);
     justify-content: space-around;
     justify-items: center;
   }

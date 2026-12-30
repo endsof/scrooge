@@ -128,6 +128,7 @@ export type Selection = {
   test: (t: Entry) => boolean
   metric?: keyof Report['metrics']
   range?: [string, string]
+  back?: 'Инсайты'
 }
 export type Trip = {
   id: number

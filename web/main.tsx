@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Import } from './Import'
 import { Icon, Overview, Segments } from './Overview'
+import { Insights } from './Insights'
 import { Merchants, RuleForm, target } from './Merchants'
 import { Pairs } from './Pairs'
 import { Banner, dates, TripForm, TripPage } from './Trips'
@@ -271,13 +272,14 @@ function Help({ close }: { close: () => void }) {
   )
 }
 
-const pages = ['Обзор', 'Операции', 'Продавцы', 'Поездки', 'На разбор', 'Импорт'] as const
+const pages = ['Обзор', 'Операции', 'Продавцы', 'Поездки', 'Инсайты', 'На разбор', 'Импорт'] as const
 type Page = (typeof pages)[number]
 const titles: Record<Page, string> = {
   Обзор: 'Анализ расходов',
   Операции: 'Все операции',
   Продавцы: 'Продавцы',
   Поездки: 'Поездки',
+  Инсайты: 'Инсайты',
   'На разбор': 'Разбор операций',
   Импорт: 'Импорт выписок',
 }
@@ -389,9 +391,9 @@ function App() {
   const years = new Set(data.months.map((m) => m.start.slice(0, 4))).size
   const [from, to] = own || data.period
   const covered = (a: string) => data.coverage[a].reduce((max, [, end]) => (end > max ? end : max), '')
-  // Счета, выписки которых кончаются раньше периода.
   // Импорт и поездки не зависят от выбранных дат и счёта.
   const whole = current === 'Импорт' || current === 'Поездки'
+  // Счета, выписки которых кончаются раньше периода.
   const early = active.filter((a) => to && covered(a) && covered(a) < to)
   const at = data.months.find((m) => m.start === filters.start && m.end === filters.end)
   const span = custom ? 'dates' : at ? at.start : filters.start || filters.end ? 'dates' : 'all'
@@ -499,7 +501,11 @@ function App() {
           )}
           {!whole && (
             <div className="filters">
-              {selection && <button onClick={() => navigate('Обзор')}>← К обзору</button>}
+              {selection && (
+                <button onClick={() => navigate(selection.back || 'Обзор')}>
+                  {selection.back ? '← К инсайтам' : '← К обзору'}
+                </button>
+              )}
               {!own && (
                 <Segments
                   label="Период"
@@ -636,6 +642,8 @@ function App() {
                   />
                 )}
               </>
+            ) : current === 'Инсайты' ? (
+              <Insights data={data} filters={filters} show={(item) => navigate('Операции', item)} />
             ) : current === 'Продавцы' ? (
               <Merchants
                 data={data}

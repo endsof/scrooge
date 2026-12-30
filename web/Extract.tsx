@@ -34,6 +34,43 @@ const models: Record<string, { name: string; where: string; command: string }> =
     command: 'docker compose exec codex python service.py key',
   },
 }
+// Выбор общий для импорта и инсайтов.
+export function useModel() {
+  const [picked, setPicked] = useState(localStorage.getItem('model') || '')
+  const set = (id: string) => {
+    localStorage.setItem('model', id)
+    setPicked(id)
+  }
+  return [models[picked] ? picked : 'codex', set] as const
+}
+export function ModelPicker({
+  model,
+  set,
+  connected,
+}: {
+  model: string
+  set: (id: string) => void
+  connected?: Record<string, boolean>
+}) {
+  return (
+    <>
+      <div className="checks" role="radiogroup" aria-label="Модель">
+        {Object.entries(models).map(([id, m]) => (
+          <label key={id}>
+            <input type="radio" name="model" checked={model === id} onChange={() => set(id)} />
+            {m.name}
+          </label>
+        ))}
+      </div>
+      {connected && !connected[model] && (
+        <div className="notice">
+          <b>{models[model].name} не подключён.</b> Выполните один раз в папке проекта и обновите страницу
+          <pre>{models[model].command}</pre>
+        </div>
+      )}
+    </>
+  )
+}
 export type Choice = { jobs: number[]; accounts: Record<string, string> }
 type Files = { transactions: string; statements: string }
 
@@ -49,8 +86,7 @@ export function Extract({
   const [state, setState] = useState<State>()
   const [names, setNames] = useState<Record<string, string>>({})
   const [sending, setSending] = useState(false)
-  const [picked, setPicked] = useState(localStorage.getItem('model') || '')
-  const model = models[picked] ? picked : 'codex'
+  const [model, setModel] = useModel()
   const connected = !!state?.connected[model]
   const [errors, setErrors] = useState<string[]>([])
   const shown = useRef('')
@@ -120,28 +156,7 @@ export function Extract({
         {models[model].where}. Имена, телефоны, номера счетов и карт перед этим заменяются метками. Сам PDF не
         сохраняется.
       </p>
-      <div className="checks" role="radiogroup" aria-label="Модель">
-        {Object.entries(models).map(([id, m]) => (
-          <label key={id}>
-            <input
-              type="radio"
-              name="model"
-              checked={model === id}
-              onChange={() => {
-                localStorage.setItem('model', id)
-                setPicked(id)
-              }}
-            />
-            {m.name}
-          </label>
-        ))}
-      </div>
-      {state && !connected && (
-        <div className="notice">
-          <b>{models[model].name} не подключён.</b> Выполните один раз в папке проекта и обновите страницу
-          <pre>{models[model].command}</pre>
-        </div>
-      )}
+      <ModelPicker model={model} set={setModel} connected={state?.connected} />
       <fieldset disabled={busy || sending || !connected}>
         <label>
           Файлы PDF

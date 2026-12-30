@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from app import aliases, db, extract, ledger, pdftext, report
+from app import aliases, db, extract, insights, ledger, pdftext, report, trips
 from app.importer import Upload, process
 from codex import service
 
@@ -252,6 +252,149 @@ class Extract(unittest.TestCase):
         self.deepseek((503, "", ok), (200, '{"sections":1}', ok))
         with patch.object(service, "PAUSE", 0):
             self.assertEqual(self.parse(A, "deepseek")["status"], "ready")
+
+    def analyse(self, wait=True, **filters):
+        f = report.Filters(**filters)
+        with db.session() as c:
+            state = insights.view(c, f)
+        insights.start(insights.Start(filters=f, model="codex", digest=state["digest"]))
+        for _ in range(200):
+            with db.session() as c:
+                state = insights.view(c, f)
+            if not wait or state["last"]["status"] != "running":
+                return state
+            time.sleep(0.02)
+        self.fail("Разбор не закончился")
+
+    def test_insights(self):
+        with db.session() as c:
+            empty = insights.view(c, report.Filters())
+        self.assertEqual((empty["text"], empty["last"]), ("", None))
+        with self.assertRaisesRegex(ValueError, "нет расходов"):
+            self.analyse()
+        self.load([self.parse(A), self.parse(B)])
+        state = self.analyse()
+        run = state["last"]
+        self.assertEqual((run["status"], run["same"], run["model"]), ("ready", True, "Codex"))
+        self.assertEqual(run["scope"], "1 – 30 ноября · Все счета")
+        self.assertEqual(run["usage"] | {"seconds": 0}, dict(seconds=0, input=100, output=7))
+        # Число из головы, неизвестная ссылка и вывод без опоры на факты отброшены.
+        result = run["result"]
+        self.assertEqual(
+            ([i["section"] for i in result["items"]], result["dropped"]), (["Привычки"], 3)
+        )
+        self.assertEqual(result["items"][0]["title"], "Продукты 24 — главный магазин")
+        before, n, after = result["items"][0]["parts"]
+        # Единица измерения не удвоилась, число посчитало приложение, за ним стоит операция.
+        self.assertEqual((before, after), ("Ушло ", " за период."))
+        found = result["facts"][str(n)]
+        self.assertEqual((found["label"], found["text"]), ("Продукты 24", "1 251 ₽"))
+        rows = {r["id"]: r for r in self.report()["rows"]}
+        self.assertEqual([rows[i]["amount"] for i in found["rows"]], [-125050])
+        self.assertEqual(set(result["facts"]), {str(p) for p in [n, result["summary"][1]]})
+        # Другой период — другие факты, прежние выводы остаются с пометкой.
+        with db.session() as c:
+            other = insights.view(c, report.Filters(start="2026-11-05"))
+        self.assertFalse(other["ready"]["same"])
+        self.assertNotEqual(other["digest"], state["digest"])
+
+    def test_insights_facts(self):
+        self.load([self.parse(A), self.parse(B)])
+        ids = {r["merchant"]: r["id"] for r in self.report()["rows"] if r["net"] > 0}
+        with db.session(True) as c:
+            trips.save(
+                c, trips.Trip(name="Тайная", start="2026-11-05T00:00", end="2026-11-08T23:59")
+            )
+            change = dict(kind="expense", category="", once=False, reason="проверка")
+            ledger.edit(c, ledger.Edit(tx=ids["Ozon"], name="Подарок Маше", **change))
+            person = next(r for r in ledger.entries(c).values() if "Мария" in r["merchant"])
+            ledger.edit(c, ledger.Edit(tx=person["id"], **change))
+            fact, masker = insights.collect(c, report.Filters())
+        # Имя, название поездки и своё название операции остаются в приложении.
+        for secret in ("Тайная", "Подарок", "Маше", "Мария", "1111", "2222", "Демо"):
+            self.assertNotIn(secret, fact.text)
+        self.assertIn("[ЛИЦО", fact.text)
+        self.assertIn("название {F", fact.text)
+        # Каждое число прослеживается до операций, итоги совпадают с обзором.
+        data = self.report()
+        rows = {r["id"]: r for r in data["rows"]}
+        values = {v["label"]: v for v in fact.values}
+        for c in data["categories"]:
+            value = values[c["name"]]
+            self.assertEqual(value["text"], insights.rub(c["net"]))
+            self.assertEqual(sum(rows[i]["net"] for i in value["rows"]), c["net"])
+        net = data["metrics"]["net_expenses"]
+        self.assertEqual(values["Расходы после возвратов"]["text"], insights.rub(net))
+        self.assertEqual(values["Поездка Тайная"]["text"], insights.rub(data["trips"][0]["during"]))
+        # Крупная разовая покупка не искажает привычки по дням недели.
+        with db.session() as c, patch.object(report, "oneoffs", lambda rows: [ids["Ozon"]]):
+            usual = insights.collect(c, report.Filters())[0]
+        label = "Ноябрь · без крупных разовых покупок"
+        self.assertEqual(
+            {v["label"]: v["text"] for v in usual.values}[label], insights.rub(net - 300000)
+        )
+        week = [v for v in usual.values if v["label"].split(" · ")[0].lower() in insights.WEEK]
+        self.assertNotIn(ids["Ozon"], {i for v in week for i in v["rows"]})
+        # Исключённое в обзоре в разбор не попадает.
+        with db.session() as c:
+            less = insights.collect(c, report.Filters(without=[ids["Ozon"]]))[0]
+        self.assertNotIn("Ozon", less.text)
+        self.assertIn("исключил", less.text)
+        # Имя в ответе восстанавливается для показа.
+        answer = json.loads(json.dumps(reply(insights.PROMPT + fact.text, "summary")))
+        result = insights.assemble(answer, fact, masker)
+        self.assertTrue(result["items"][-1]["parts"][0].startswith("Мария Сергеевна"))
+
+    def test_insights_text(self):
+        fact = insights.Facts()
+        fact("Сумма", "10 ₽")
+        fact("Число", "27 оплат")
+        for name in ("Кафе 12", "7"):
+            fact.name(name)
+        for text, parts in (
+            ("В Кафе 12 ушло {F1} ₽.", ["В Кафе 12 ушло ", 1, "."]),
+            ("{F1}", [1]),
+            (
+                "Прошло {F2} оплат, {F2} и {F1} оплатами",
+                ["Прошло ", 2, ", ", 2, " и ", 1, " оплатами"],
+            ),
+            ("{F1} рублей за {F2}", [1, " за ", 2]),
+            ("Ушло 7 и {F1}", None),
+            ("Ушло {F3}", None),
+            ("Ушло {F0}", None),
+            ("Ушло F1", None),
+            ("", None),
+        ):
+            self.assertEqual(insights.parts(text, fact), parts, text)
+        self.assertEqual(insights.rub(-123450), "−1 235 ₽")
+        self.assertEqual(insights.rub(100000050), "1 000 001 ₽")
+        self.assertEqual(
+            [insights.days(n) for n in (1, 3, 11, 25)], ["1 день", "3 дня", "11 дней", "25 дней"]
+        )
+        self.assertEqual(insights.between("2026-09-30", "2026-10-02"), "30 сентября – 2 октября")
+
+    def test_insights_failures(self):
+        self.load([self.parse(A)])
+        (self.root / "mode").write_text("fail")
+        state = self.analyse()
+        self.assertEqual((state["last"]["status"], state["ready"]), ("failed", None))
+        self.assertIn("usage limit", state["last"]["error"])
+        (self.root / "mode").write_text("")
+        ready = self.analyse()["ready"]
+        # Неудачная попытка не прячет прежние выводы.
+        (self.root / "mode").write_text("fail")
+        state = self.analyse()
+        self.assertEqual((state["last"]["status"], state["ready"]["id"]), ("failed", ready["id"]))
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            insights.start(insights.Start(filters=report.Filters(), model="codex", digest="старая"))
+        # Второй разбор не начинается, пока идёт первый. Перезапуск его прерывает.
+        with db.session(True) as c:
+            c.execute("UPDATE insights SET status='running' WHERE id=?", (ready["id"],))
+        body = insights.Start(filters=report.Filters(), model="codex", digest=state["digest"])
+        self.assertEqual(insights.start(body), ready["id"])
+        insights.interrupted()
+        with db.session() as c:
+            self.assertIsNone(insights.view(c, report.Filters())["ready"])
 
     def test_service(self):
         self.assertEqual(extract.connected(), {"codex": True, "deepseek": False})

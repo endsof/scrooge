@@ -130,7 +130,31 @@ def codex(args):
     return 0
 
 
+def insights(facts):
+    def ref(title):
+        """Первая ссылка в строке с этим названием."""
+        return re.search(rf"^- {title}.*?({{F\d+}})", facts, re.M)[1]
+
+    def item(section, title, text):
+        return dict(section=section, title=title, text=text)
+
+    person = re.search(r"\[ЛИЦО\d+\]", facts)
+    items = [
+        item(
+            "Привычки", "Продукты 24 — главный магазин", f"Ушло {ref('Продукты 24')} ₽ за период."
+        ),
+        item("Крупные траты", "Число из головы", f"Вместо {ref('Расходы')} было 100500 ₽."),
+        item("Крупные траты", "Нет такого факта", "Потрачено {F9999}."),
+        item("Обратить внимание", "Без ссылки", "Расходы высокие."),
+    ]
+    if person:
+        items.append(item("Обратить внимание", "Человек", f"{person[0]} и {ref('Расходы')}."))
+    return dict(summary=f"Расходы составили {ref('Расходы')}.", items=items)
+
+
 def reply(prompt, schema):
+    if "summary" in schema:
+        return insights(prompt.split("\nФакты\n")[1])
     lines = {int(n): text for n, text in re.findall(r"^(\d+)\| (.*?)\s*$", prompt, re.M)}
     if "sections" in schema:
         return meta(lines)

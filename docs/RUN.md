@@ -54,7 +54,7 @@ docker compose exec codex codex login status
 docker compose exec codex python service.py key
 ```
 
-После этого на экране «Импорт» выберите DeepSeek Flash. По умолчанию используется `deepseek-flash` с рассуждениями `high`. Без них модель путает переводы с покупками. Другие значения задают `DEEPSEEK_MODEL` и `DEEPSEEK_EFFORT` (none, low, high, max). Один файл можно разобрать обеими моделями и сравнить время, токены и сверку.
+После этого на экране «Импорт» или «Инсайты» выберите DeepSeek Flash. По умолчанию используется `deepseek-flash` с рассуждениями `high`. Без них модель путает переводы с покупками. Другие значения задают `DEEPSEEK_MODEL` и `DEEPSEEK_EFFORT` (none, low, high, max). Один файл можно разобрать обеими моделями и сравнить время, токены и сверку.
 
 ## Сервис моделей без Docker
 
