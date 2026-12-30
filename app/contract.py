@@ -103,8 +103,13 @@ class Statement(Model):
 
 
 class Manifest(Model):
-    schema_version: Literal["1.0", "1.1"]
+    schema_version: Literal["1.1"]
     statements: list[Statement] = Field(min_length=1)
+
+
+Suggestion = Annotated[str, Field(max_length=100)]
+# Предположения разбора, а не факты банка.
+SUGGESTED = {"merchant", "category", "city"}
 
 
 class Row(Model):
@@ -122,6 +127,9 @@ class Row(Model):
     description: Annotated[str, Field(min_length=1, pattern=r"\S")]
     balance_after_minor: Minor | None
     hint: Hint
+    merchant: Suggestion
+    category: Suggestion
+    city: Suggestion
 
     @field_validator("row_no", "page", "amount_minor", "balance_after_minor", mode="before")
     @classmethod
@@ -131,21 +139,6 @@ class Row(Model):
         if not re.fullmatch(r"[+-]?[0-9]{1,19}", v):
             raise ValueError()
         return int(v)
-
-
-Suggestion = Annotated[str, Field(max_length=100)]
-
-
-class SuggestedRow(Row):
-    """Версия 1.1. Новые поля — предположения разбора, а не факты банка."""
-
-    merchant: Suggestion
-    category: Suggestion
-    city: Suggestion
-
-
-ROWS = {"1.0": Row, "1.1": SuggestedRow}
-SUGGESTED = set(SuggestedRow.model_fields) - set(Row.model_fields)
 
 
 def tidy(category):
@@ -172,11 +165,10 @@ def parse(transactions, statements):
             json.loads(statements.removeprefix("\ufeff"), object_pairs_hook=unique)
         )
     except ValidationError as exc:
-        raise ValueError("Неверные поля JSON (нужна версия 1.0 или 1.1) — " + errors(exc)) from None
+        raise ValueError("Неверные поля JSON (нужна версия 1.1) — " + errors(exc)) from None
     except (ValueError, RecursionError):
         raise ValueError("Повреждён JSON или повтор ключа") from None
     docs = manifest.statements
-    model = ROWS[manifest.schema_version]
     ids = {s.statement_id for s in docs}
     if len(ids) != len(docs):
         raise ValueError("Повтор statement_id")
@@ -184,15 +176,13 @@ def parse(transactions, statements):
     reader = csv.reader(io.StringIO(transactions.removeprefix("\ufeff"), newline=""), strict=True)
     try:
         header = next(reader, None)
-        if header != list(model.model_fields):
-            raise ValueError(
-                "Проверьте заголовок CSV и порядок столбцов для версии " + manifest.schema_version
-            )
+        if header != list(Row.model_fields):
+            raise ValueError("Проверьте заголовок CSV и порядок столбцов")
         for n, values in enumerate(reader, 2):
             if len(values) != len(header):
                 raise ValueError(f"CSV, запись {n} — неверное число столбцов")
             try:
-                row = model.model_validate(dict(zip(header, values, strict=True)))
+                row = Row.model_validate(dict(zip(header, values, strict=True)))
             except ValidationError as exc:
                 raise ValueError(f"CSV, запись {n} — проверьте поля " + errors(exc)) from None
             if row.statement_id not in ids:

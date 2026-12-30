@@ -211,7 +211,8 @@ def entries(db, active=None):
         t = result[tx]
         if t["kind"] == "unknown":
             t["kind"], t["origin"] = classify(row)
-        # В версии 1.0 подсказок нет, их может дать повторная выгрузка новой версии.
+        # Подсказку, которой нет в одной выписке, может дать другая с той же операцией.
+        # В строках из прежних версий приложения этих полей может не быть совсем.
         for field in ("merchant", "category", "city"):
             t[field] = t[field] or " ".join(row.get(field, "").split())
         t["sources"].append(

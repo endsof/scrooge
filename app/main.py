@@ -50,7 +50,7 @@ async def error(request, exc):
 
 MONEY = set(
     """amount net delta credits debits gross_purchases refunds net_expenses per_day median_purchase
-    average_purchase salary loan_payments by_hint unresolved_outgoing
+    average_purchase by_hint unresolved_outgoing
     gross cells total was now change before during after""".split()
 )
 

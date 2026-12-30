@@ -12,8 +12,7 @@
     "refunds": 50000,
     "net_expenses": 610000,
     "median_purchase": 105000,
-    "salary": 10000000,
-    "loan_payments": 700000,
+    "income": 10000000,
     "unresolved_outgoing": 400000,
     "matching_pairs": [["d02", "w01"], ["d05", "c01"]]
   },
@@ -33,7 +32,6 @@
     "net_expenses": 333050,
     "median_purchase": 60000,
     "by_hint": 238050,
-    "salary": 0,
     "unresolved_outgoing": 1950000
   },
   "month_overview": {

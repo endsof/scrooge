@@ -17,7 +17,7 @@ from functools import partial
 from http.client import HTTPException
 
 from . import aliases, db, ledger, pdftext
-from .contract import CATEGORIES, Hint, Model, SuggestedRow
+from .contract import CATEGORIES, Hint, Model, Row
 
 LIMIT = 20 * 1024 * 1024
 CHUNK = 60
@@ -797,7 +797,7 @@ def chosen(conn, choice):
 def build(conn, choice):
     """Собирает обычную пару файлов обмена. Дальше работает общий импорт со сверкой."""
     out = io.StringIO()
-    writer = csv.DictWriter(out, list(SuggestedRow.model_fields))
+    writer = csv.DictWriter(out, list(Row.model_fields))
     writer.writeheader()
     statements = []
     for s, account in chosen(conn, choice):

@@ -9,7 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from . import aliases, trips
 from .contract import CATEGORIES, Date, Model, Positive
-from .ledger import BANK, HINT, classify, clear_pairs, entries, rules
+from .ledger import HINT, clear_pairs, entries, rules
 
 # Больше столбцов на графике не различить.
 BARS = 130
@@ -45,7 +45,6 @@ def summary(rows, days):
         return sum(r["amount"] for r in rows if r["kind"] == kind)
 
     return dict(
-        unique_transactions=len(rows),
         credits=sum(max(0, r["amount"]) for r in rows),
         debits=sum(max(0, -r["amount"]) for r in rows),
         purchases=n,
@@ -56,12 +55,6 @@ def summary(rows, days):
         median_purchase=ratio(payments[(n - 1) // 2] + payments[n // 2], 2) if n else None,
         average_purchase=ratio(sum(payments), n),
         days_with_purchases=len({r["date"] for r in rows if r["kind"] == "expense"}),
-        salary=sum(
-            r["amount"]
-            for r in rows
-            if r["kind"] == "income" and classify(r["sources"][0]["row"]) == ("income", BANK)
-        ),
-        loan_payments=-total("loan_payment"),
         by_hint=sum(r["net"] for r in rows if r["origin"] == HINT),
         unresolved_outgoing=sum(
             -r["amount"] for r in rows if r["status"] == "unresolved" and r["amount"] < 0

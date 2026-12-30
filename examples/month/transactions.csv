@@ -1,17 +1,17 @@
-statement_id,row_no,page,bank_tx_id,date,date_basis,time,posted_date,amount_minor,currency,raw_type,description,balance_after_minor,hint
-demo_a,1,1,d01,2026-02-01,operation,09:00,,10000000,RUB,Зачисление,Зарплата,11000000,income
-demo_a,2,1,d02,2026-02-02,operation,10:15,,-500000,RUB,СБП,Свой кошелёк,10500000,transfer
-demo_a,3,1,d03,2026-02-03,operation,12:00,,-40000,RUB,Оплата,"Кафе, зал 1",10460000,expense
-demo_a,4,1,d04,2026-02-03,operation,12:00,,-40000,RUB,Оплата,"Кафе, зал 1",10420000,expense
-demo_a,5,1,d05,2026-02-04,operation,11:30,,-200000,RUB,Перевод,Погашение своей кредитки,10220000,card_payment
-demo_a,6,1,d06,2026-02-05,operation,10:00,,-100000,RUB,СБП,Частный перевод,10120000,unknown
-demo_a,7,1,d07,2026-02-07,operation,,,-700000,RUB,Погашение займа,Ежемесячный платёж,9420000,loan_payment
-demo_a,8,1,d08,2026-02-09,operation,16:01,,-300000,RUB,Снятие,Банкомат,9120000,cash
-demo_a,9,1,d09,2026-02-11,operation,07:59,,-150000,RUB,Оплата,Поезд,8970000,expense
-demo_a,10,1,d10,2026-02-15,operation,10:12,,-120000,RUB,Оплата,Продукты,8850000,expense
-demo_b,1,1,w01,2026-02-02,operation,10:16,,500000,RUB,СБП,Со своего счёта,500000,transfer
-demo_b,2,1,w02,2026-02-06,operation,13:00,,-90000,RUB,Оплата,Демо Маркет,410000,expense
-demo_b,3,1,w03,2026-02-10,operation,12:20,,20000,RUB,Возврат,Демо Маркет,430000,refund
-demo_c,1,1,c01,2026-02-04,operation,11:30,,200000,RUB,Пополнение кредитки,Со своего счёта,,card_payment
-demo_c,2,1,c02,2026-02-08,operation,10:00,,-220000,RUB,Оплата,Магазин техники,,expense
-demo_c,3,1,c03,2026-02-14,operation,,,30000,RUB,Возврат,Ранее купленный товар,,refund
+statement_id,row_no,page,bank_tx_id,date,date_basis,time,posted_date,amount_minor,currency,raw_type,description,balance_after_minor,hint,merchant,category,city
+demo_a,1,1,d01,2026-02-01,operation,09:00,,10000000,RUB,Зачисление,Зарплата,11000000,income,,,
+demo_a,2,1,d02,2026-02-02,operation,10:15,,-500000,RUB,СБП,Свой кошелёк,10500000,transfer,,,
+demo_a,3,1,d03,2026-02-03,operation,12:00,,-40000,RUB,Оплата,"Кафе, зал 1",10460000,expense,,,
+demo_a,4,1,d04,2026-02-03,operation,12:00,,-40000,RUB,Оплата,"Кафе, зал 1",10420000,expense,,,
+demo_a,5,1,d05,2026-02-04,operation,11:30,,-200000,RUB,Перевод,Погашение своей кредитки,10220000,card_payment,,,
+demo_a,6,1,d06,2026-02-05,operation,10:00,,-100000,RUB,СБП,Частный перевод,10120000,unknown,,,
+demo_a,7,1,d07,2026-02-07,operation,,,-700000,RUB,Погашение займа,Ежемесячный платёж,9420000,loan_payment,,,
+demo_a,8,1,d08,2026-02-09,operation,16:01,,-300000,RUB,Снятие,Банкомат,9120000,cash,,,
+demo_a,9,1,d09,2026-02-11,operation,07:59,,-150000,RUB,Оплата,Поезд,8970000,expense,,,
+demo_a,10,1,d10,2026-02-15,operation,10:12,,-120000,RUB,Оплата,Продукты,8850000,expense,,,
+demo_b,1,1,w01,2026-02-02,operation,10:16,,500000,RUB,СБП,Со своего счёта,500000,transfer,,,
+demo_b,2,1,w02,2026-02-06,operation,13:00,,-90000,RUB,Оплата,Демо Маркет,410000,expense,,,
+demo_b,3,1,w03,2026-02-10,operation,12:20,,20000,RUB,Возврат,Демо Маркет,430000,refund,,,
+demo_c,1,1,c01,2026-02-04,operation,11:30,,200000,RUB,Пополнение кредитки,Со своего счёта,,card_payment,,,
+demo_c,2,1,c02,2026-02-08,operation,10:00,,-220000,RUB,Оплата,Магазин техники,,expense,,,
+demo_c,3,1,c03,2026-02-14,operation,,,30000,RUB,Возврат,Ранее купленный товар,,refund,,,

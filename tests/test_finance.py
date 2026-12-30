@@ -65,6 +65,8 @@ class Finance(unittest.TestCase):
         values = {
             **(imported or {}),
             **data["metrics"],
+            "unique_transactions": len(data["rows"]),
+            "income": sum(r["amount"] for r in data["rows"] if r["kind"] == "income"),
             "period": data["period"],
             "statements": len(data["batches"][0]["documents"]),
         }
@@ -181,7 +183,7 @@ class Finance(unittest.TestCase):
             u.transactions = u.transactions.replace(before, after, 1)
             self.assertRaises(ValueError, self.preview, u)
         u = upload()
-        u.statements = u.statements.replace('"1.0"', '"2.0"')
+        u.statements = u.statements.replace('"1.1"', '"2.0"')
         self.assertRaises(ValueError, self.preview, u)
         self.assertTrue(
             self.preview(upload(issues=[dict(page=1, row_no=None, message="Пропуск")]))["blocked"]
@@ -366,11 +368,14 @@ class Finance(unittest.TestCase):
             "2026-02-11,operation,07:59,,", "2026-01-31,operation,07:59,2026-02-11,"
         )
         d = self.preview(u)["documents"][0]
-        self.assertEqual(len(d["warnings"]), 2)
+        # В примере нет подсказок, об этом предупреждения отдельные.
+        dates = [w for w in d["warnings"] if not w.startswith("Нет ")]
+        self.assertEqual((len(dates), len(d["warnings"])), (2, 4))
         self.assertEqual(d["status"], "verified")
         u.transactions = u.transactions.replace("07:59,2026-02-11", "07:59,2026-02-10")
         self.assertTrue(self.preview(u)["blocked"])
-        self.assertTrue(self.preview(upload(period_basis="unknown"))["documents"][0]["warnings"])
+        d = self.preview(upload(period_basis="unknown"))["documents"][0]
+        self.assertIn("Неизвестна основа периода", d["warnings"])
 
     def test_pair_undo_and_limits(self):
         ids = self.month()
@@ -482,14 +487,11 @@ class Finance(unittest.TestCase):
         self.assertEqual(kind("Выдача наличных", "expense")[0], "cash")
         self.assertEqual(kind("Прочее", "refund", 100), ("refund", ledger.HINT))
 
-    def test_versions(self):
-        for name, version in (("month", "1.1"), ("suggestions", "1.0")):
-            u = upload(name)
-            manifest = json.loads(u.statements)
-            manifest["schema_version"] = version
-            u.statements = json.dumps(manifest)
-            with self.assertRaisesRegex(ValueError, "заголовок CSV"):
-                self.preview(u)
+    def test_suggestions_optional(self):
+        u = upload()
+        u.transactions = u.transactions.replace(",merchant,category,city", "", 1)
+        with self.assertRaisesRegex(ValueError, "заголовок CSV"):
+            self.preview(u)
         u = upload("suggestions")
         u.transactions = u.transactions.replace(",Продукты 24,Продукты,Москва", ",,,Москва", 1)
         warnings = self.preview(u)["documents"][0]["warnings"]
@@ -500,12 +502,21 @@ class Finance(unittest.TestCase):
                 "Нет категории у 2 из 5 покупок и возвратов",
             ],
         )
-        # База помнит версию формата каждой партии.
+
+    def test_rows_without_suggestions(self):
+        """В базах прежних версий у строк выписок нет продавца, категории и города."""
         self.load(upload())
-        self.load(upload("suggestions"))
-        with db.session() as c:
-            versions = [r[0] for r in c.execute("SELECT schema_version FROM batches ORDER BY id")]
-        self.assertEqual(versions, ["1.0", "1.1"])
+        before = self.report()
+        with db.session(True) as c:
+            c.execute(
+                "UPDATE source_rows SET original="
+                "json_remove(original,'$.merchant','$.category','$.city')"
+            )
+        after = self.report()
+        for key in ("metrics", "categories", "merchants", "months"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(self.load(upload())["new_transactions"], 0)
+        self.check_expected("after_overlap_only", self.load(upload("overlap")))
 
     def test_clear_pairs(self):
         self.suggestions()

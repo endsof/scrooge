@@ -138,8 +138,7 @@ def process(db, upload, confirm=False):
         meta = (s.bank, s.account_type, s.currency)
         if accounts.setdefault(s.account_id, meta) != meta:
             report["errors"].append("Банк или тип счёта не совпадает с прежними данными")
-        if version != "1.0":
-            report["warnings"] += suggestion_warnings(rows, known)
+        report["warnings"] += suggestion_warnings(rows, known)
         section = digest(
             [
                 s.model_dump(exclude={"statement_id", "source_label"}),

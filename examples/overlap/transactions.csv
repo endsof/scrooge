@@ -1,4 +1,4 @@
-statement_id,row_no,page,bank_tx_id,date,date_basis,time,posted_date,amount_minor,currency,raw_type,description,balance_after_minor,hint
-repeat_a,1,1,d09,2026-02-11,operation,07:59,,-150000,RUB,Оплата,Поезд,8970000,expense
-repeat_a,2,1,d10,2026-02-15,operation,10:12,,-120000,RUB,Оплата,Продукты,8850000,expense
-repeat_a,3,1,d11,2026-02-16,operation,11:44,,-60000,RUB,Оплата,Книжный,8790000,expense
+statement_id,row_no,page,bank_tx_id,date,date_basis,time,posted_date,amount_minor,currency,raw_type,description,balance_after_minor,hint,merchant,category,city
+repeat_a,1,1,d09,2026-02-11,operation,07:59,,-150000,RUB,Оплата,Поезд,8970000,expense,,,
+repeat_a,2,1,d10,2026-02-15,operation,10:12,,-120000,RUB,Оплата,Продукты,8850000,expense,,,
+repeat_a,3,1,d11,2026-02-16,operation,11:44,,-60000,RUB,Оплата,Книжный,8790000,expense,,,
