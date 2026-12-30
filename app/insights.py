@@ -24,7 +24,12 @@ SECTIONS = (
 ANSWER = extract.shape(
     summary=extract.TEXT,
     items=extract.many(
-        extract.shape(section=extract.one_of(*SECTIONS), title=extract.TEXT, text=extract.TEXT)
+        extract.shape(
+            section=extract.one_of(*SECTIONS),
+            title=extract.TEXT,
+            text=extract.TEXT,
+            facts=extract.many(extract.NUMBER),
+        )
     ),
 )
 MONTHS = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
@@ -59,12 +64,18 @@ PROMPT = """Ты аналитик личных расходов. Напиши в
 - Названия продавцов, категорий и месяцев пиши как в фактах. Метки вида [ЛИЦО3] не меняй.
 
 Содержание
-- summary — два или три предложения о главном за период.
-- items — от шести до десяти выводов, самые полезные первыми. section — подходящий раздел.
-- title — короткий, без ссылок и цифр. text — одно или два предложения, от одной до четырёх ссылок.
+- Пиши просто и коротко, как для чтения с телефона. Числа владелец увидит табличкой под текстом, \
+поэтому не пересказывай их словами.
+- summary — одно или два коротких предложения о главном за период, не больше двух ссылок.
+- items — от шести до восьми выводов, самые полезные первыми. section — подходящий раздел.
+- title — сам вывод в трёх–семи словах, без ссылок и цифр.
+- text — одно предложение до двадцати слов: что это значит или что с этим сделать. Лучше без ссылок.
+- facts — номера фактов для таблички, от двух до четырёх. Например [12, 13, 14] для F12, F13 и F14. \
+Бери сравнимые между собой: одну статью по месяцам, несколько статей за период, \
+изменения нескольких категорий. Порядок месяцев — по времени.
 - Каждый вывод должен что-то менять для владельца. Пропусти очевидное и то, чего не произошло.
-- «Почти всё», «половина», «основная часть» пиши, только если это видно из долей или сумм. \
-Перед ответом сверь каждое такое слово с числами.
+- Не пиши «почти всё», «большая часть», «больше половины», «основная часть» и похожие оценки доли. \
+Доли владелец увидит в табличке.
 - Покупку связывай с поездкой, только если это сказано в строке поездки.
 - Крупную разовую покупку не выдавай за привычку или рост цен.
 - Не упоминай приложение, факты и то, как они посчитаны.
@@ -119,11 +130,14 @@ class Facts:
     def __init__(self):
         self.lines = []
         self.values = []
+        self.kinds = []
+        self.part = ""
         self.names = set()
 
     def __call__(self, title, text, rows=(), sent=None):
         """sent — что увидит модель вместо личного значения."""
         self.values.append(dict(label=title, text=text, rows=[r["id"] for r in rows]))
+        self.kinds.append(self.kind(title, text))
         return f"{{F{len(self.values)}}} = {sent or text}"
 
     def line(self, title, *parts):
@@ -131,6 +145,18 @@ class Facts:
 
     def group(self, title):
         self.lines += ["", title]
+        self.part = title
+
+    def kind(self, title, text):
+        """Суммы одного вида можно сравнить полосками. Пустая строка — сравнивать не с чем."""
+        rest = title.partition(" · ")[2]
+        if not text.endswith("₽") or self.part in ("", "Период и охват", "Итоги"):
+            return ""
+        if "→" in title:
+            return "изменение"
+        if rest.split(" ")[0] in MONTHS:
+            return f"{self.part} · месяцы"
+        return "крупнейшие" if self.part == "Крупнейшие покупки" else f"{self.part} · {rest}"
 
     def name(self, text):
         # Название из одних цифр не должно разрешать модели писать это число.
@@ -517,21 +543,30 @@ def assemble(answer, fact, masker):
     items, dropped = [], 0
     for item in answer["items"]:
         title, body = parts(item["title"], fact), parts(item["text"], fact)
-        if not title or not body or not any(isinstance(p, int) for p in body):
+        rows = [n for n in dict.fromkeys(item["facts"]) if 1 <= n <= len(fact.values)][:5]
+        if not title or not body or not rows:
             dropped += 1
             continue
         title = "".join(
             p if isinstance(p, str) else fact.values[p - 1]["text"] for p in show(title)
         )
-        items.append(dict(section=item["section"], title=title.rstrip("."), parts=show(body)))
+        items.append(
+            dict(section=item["section"], title=title.rstrip("."), parts=show(body), rows=rows)
+        )
     if not items:
         raise extract.ModelError("В ответе нет выводов, которые опираются на расчёты")
     summary = show(parts(answer["summary"], fact) or [])
     used = {
         p for group in [summary, *(i["parts"] for i in items)] for p in group if isinstance(p, int)
     }
+    used |= {n for i in items for n in i["rows"]}
     facts = {
-        n: dict(v, label=aliases.show(v["label"], known), text=aliases.show(v["text"], known))
+        n: dict(
+            v,
+            label=aliases.show(v["label"], known),
+            text=aliases.show(v["text"], known),
+            kind=fact.kinds[n - 1],
+        )
         for n, v in enumerate(fact.values, 1)
         if n in used
     }
@@ -554,6 +589,35 @@ def scope(conn, f):
     return " · ".join(items)
 
 
+def headline(data):
+    """Из чего сложились расходы. Каждая операция входит только в одну часть."""
+    rows = [r for r in data["rows"] if r["selected"] and not r["excluded"] and r["net"]]
+    once = set(report.oneoffs(rows))
+    whole = total(rows)
+    groups = [
+        ("Крупные разовые покупки", [r for r in rows if r["id"] in once]),
+        ("Поездки", [r for r in rows if r["id"] not in once and r["trips"]]),
+        ("Обычные расходы", [r for r in rows if r["id"] not in once and not r["trips"]]),
+    ]
+    month = [report.ratio(total(group) * 30, data["days"]) for group in (groups[2][1], rows)]
+    return dict(
+        days=data["days"],
+        net=whole,
+        usual=dict(net=month[0]),
+        all=dict(net=month[1]),
+        parts=[
+            dict(
+                name=name,
+                net=total(group),
+                share=report.ratio(max(0, total(group)) * 1000, whole) if whole > 0 else None,
+                rows=[r["id"] for r in group],
+            )
+            for name, group in groups
+            if group
+        ],
+    )
+
+
 def view(conn, f):
     fact, _ = collect(conn, f)
 
@@ -570,7 +634,14 @@ def view(conn, f):
             result=json.loads(row["result"] or "null"),
         )
 
-    return dict(digest=fact.digest, text=fact.text, last=last("1"), ready=last("status='ready'"))
+    top = headline(report.dashboard(conn, f)) if fact.values else None
+    return dict(
+        headline=top,
+        digest=fact.digest,
+        text=fact.text,
+        last=last("1"),
+        ready=last("status='ready'"),
+    )
 
 
 def update(run, **fields):

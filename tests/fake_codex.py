@@ -135,17 +135,21 @@ def insights(facts):
         """Первая ссылка в строке с этим названием."""
         return re.search(rf"^- {title}.*?({{F\d+}})", facts, re.M)[1]
 
-    def item(section, title, text):
-        return dict(section=section, title=title, text=text)
+    def item(section, title, text, facts=("Расходы",)):
+        numbers = [n if isinstance(n, int) else int(ref(n)[2:-1]) for n in facts]
+        return dict(section=section, title=title, text=text, facts=numbers)
 
     person = re.search(r"\[ЛИЦО\d+\]", facts)
     items = [
         item(
-            "Привычки", "Продукты 24 — главный магазин", f"Ушло {ref('Продукты 24')} ₽ за период."
+            "Привычки",
+            "Продукты 24 — главный магазин",
+            f"Ушло {ref('Продукты 24')} ₽ за период.",
+            ["Продукты 24", 9999],
         ),
         item("Крупные траты", "Число из головы", f"Вместо {ref('Расходы')} было 100500 ₽."),
-        item("Крупные траты", "Нет такого факта", "Потрачено {F9999}."),
-        item("Обратить внимание", "Без ссылки", "Расходы высокие."),
+        item("Крупные траты", "Нет такого факта", "Потрачено много.", [9999]),
+        item("Обратить внимание", "Без чисел", "Расходы высокие.", []),
     ]
     if person:
         items.append(item("Обратить внимание", "Человек", f"{person[0]} и {ref('Расходы')}."))

@@ -353,7 +353,7 @@ try {
   await width()
   if (process.env.SHOTS)
     await page.screenshot({ path: path.join(process.env.SHOTS, 'Инсайты-390.png'), fullPage: true })
-  await page.locator('.insights .link').first().click()
+  await page.locator('.insights .facts button').first().click()
   await page.getByRole('heading', { name: 'Продукты 24', exact: true }).waitFor()
   await page.getByText(/Операций · 2 · Вклад в расходы/).waitFor()
   await click('← К инсайтам')

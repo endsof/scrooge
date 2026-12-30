@@ -278,13 +278,14 @@ class Extract(unittest.TestCase):
         self.assertEqual((run["status"], run["same"], run["model"]), ("ready", True, "Codex"))
         self.assertEqual(run["scope"], "1 – 30 ноября · Все счета")
         self.assertEqual(run["usage"] | {"seconds": 0}, dict(seconds=0, input=100, output=7))
-        # Число из головы, неизвестная ссылка и вывод без опоры на факты отброшены.
+        # Число из головы, неизвестный факт и вывод без опоры на факты отброшены.
         result = run["result"]
         self.assertEqual(
             ([i["section"] for i in result["items"]], result["dropped"]), (["Привычки"], 3)
         )
         self.assertEqual(result["items"][0]["title"], "Продукты 24 — главный магазин")
         before, n, after = result["items"][0]["parts"]
+        self.assertEqual(result["items"][0]["rows"], [n])
         # Единица измерения не удвоилась, число посчитало приложение, за ним стоит операция.
         self.assertEqual((before, after), ("Ушло ", " за период."))
         found = result["facts"][str(n)]
@@ -292,6 +293,11 @@ class Extract(unittest.TestCase):
         rows = {r["id"]: r for r in self.report()["rows"]}
         self.assertEqual([rows[i]["amount"] for i in found["rows"]], [-125050])
         self.assertEqual(set(result["facts"]), {str(p) for p in [n, result["summary"][1]]})
+        # Сводка сверху делит расходы на части без повторов.
+        top, net = state["headline"], self.report()["metrics"]["net_expenses"]
+        self.assertEqual((top["net"], sum(p["net"] for p in top["parts"])), (net, net))
+        self.assertEqual(sum(rows[i]["net"] for p in top["parts"] for i in p["rows"]), net)
+        self.assertEqual(top["all"]["net"], net)
         # Другой период — другие факты, прежние выводы остаются с пометкой.
         with db.session() as c:
             other = insights.view(c, report.Filters(start="2026-11-05"))
@@ -326,6 +332,11 @@ class Extract(unittest.TestCase):
         net = data["metrics"]["net_expenses"]
         self.assertEqual(values["Расходы после возвратов"]["text"], insights.rub(net))
         self.assertEqual(values["Поездка Тайная"]["text"], insights.rub(data["trips"][0]["during"]))
+        # Полосками сравниваются только суммы одного вида.
+        kinds = dict(zip([v["label"] for v in fact.values], fact.kinds, strict=True))
+        self.assertEqual(kinds["Продукты"], kinds["Маркетплейсы и техника"])
+        self.assertNotEqual(kinds["Продукты"], kinds["Продукты · за 30 дней"])
+        self.assertEqual((kinds["Медианный чек"], kinds["Продукты · доля"]), ("", ""))
         # Крупная разовая покупка не искажает привычки по дням недели.
         with db.session() as c, patch.object(report, "oneoffs", lambda rows: [ids["Ozon"]]):
             usual = insights.collect(c, report.Filters())[0]

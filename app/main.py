@@ -177,7 +177,7 @@ def extract_remove(job: int):
 def insights_state(filters: Filters):
     with db.session() as conn:
         state = insights.view(conn, filters)
-    return state | {"connected": extract.connected()}
+    return wire(state) | {"connected": extract.connected()}
 
 
 @app.post("/api/insights/start")
