@@ -12,6 +12,6 @@ RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 100
 COPY app/*.py ./app/
 COPY app/migrations/*.sql ./app/migrations/
 COPY --from=ui /build/dist ./dist
-ENV FIN_DB=/data/ledger.sqlite3 PYTHONDONTWRITEBYTECODE=1
+ENV FIN_DB=/data/ledger.sqlite3 DEEPSEEK_KEY_FILE=/data/deepseek.key PYTHONDONTWRITEBYTECODE=1
 USER fin
 CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8000","--no-access-log"]

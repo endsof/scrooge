@@ -21,19 +21,8 @@ type Job = {
   usage: { seconds?: number; input?: number; output?: number }
   parts: Part[]
 }
-type State = { jobs: Job[]; accounts: string[]; connected: Record<string, boolean> }
-const models: Record<string, { name: string; where: string; command: string }> = {
-  codex: {
-    name: 'Codex',
-    where: 'в OpenAI через вашу учётную запись',
-    command: 'docker compose exec codex codex login --device-auth',
-  },
-  deepseek: {
-    name: 'DeepSeek Flash',
-    where: 'в DeepSeek по вашему ключу API',
-    command: 'docker compose exec codex python service.py key',
-  },
-}
+type State = { jobs: Job[]; accounts: string[]; connected: boolean }
+const models: Record<string, string> = { deepseek: 'DeepSeek Flash', 'deepseek-pro': 'DeepSeek Pro' }
 // Выбор общий для импорта и инсайтов.
 export function useModel() {
   const [picked, setPicked] = useState(localStorage.getItem('model') || '')
@@ -41,7 +30,7 @@ export function useModel() {
     localStorage.setItem('model', id)
     setPicked(id)
   }
-  return [models[picked] ? picked : 'codex', set] as const
+  return [models[picked] ? picked : 'deepseek', set] as const
 }
 export function ModelPicker({
   model,
@@ -50,22 +39,22 @@ export function ModelPicker({
 }: {
   model: string
   set: (id: string) => void
-  connected?: Record<string, boolean>
+  connected?: boolean
 }) {
   return (
     <>
       <div className="checks" role="radiogroup" aria-label="Модель">
-        {Object.entries(models).map(([id, m]) => (
+        {Object.entries(models).map(([id, name]) => (
           <label key={id}>
             <input type="radio" name="model" checked={model === id} onChange={() => set(id)} />
-            {m.name}
+            {name}
           </label>
         ))}
       </div>
-      {connected && !connected[model] && (
+      {connected === false && (
         <div className="notice">
-          <b>{models[model].name} не подключён.</b> Выполните один раз в папке проекта и обновите страницу
-          <pre>{models[model].command}</pre>
+          <b>DeepSeek не подключён.</b> Выполните один раз в папке проекта и обновите страницу
+          <pre>docker compose exec dashboard python -m app.deepseek key</pre>
         </div>
       )}
     </>
@@ -87,7 +76,7 @@ export function Extract({
   const [names, setNames] = useState<Record<string, string>>({})
   const [sending, setSending] = useState(false)
   const [model, setModel] = useModel()
-  const connected = !!state?.connected[model]
+  const connected = !!state?.connected
   const [errors, setErrors] = useState<string[]>([])
   const shown = useRef('')
   const load = () =>
@@ -152,8 +141,8 @@ export function Extract({
     <section>
       <h2>Выписки PDF</h2>
       <p>
-        Выберите одну или несколько выписок, {models[model].name} разберёт их сам. Текст уходит{' '}
-        {models[model].where}. Имена, телефоны, номера счетов и карт перед этим заменяются метками. Сам PDF не
+        Выберите одну или несколько выписок, {models[model]} разберёт их сам. Текст уходит в DeepSeek по
+        вашему ключу API. Имена, телефоны, номера счетов и карт перед этим заменяются метками. Сам PDF не
         сохраняется.
       </p>
       <ModelPicker model={model} set={setModel} connected={state?.connected} />

@@ -4,22 +4,16 @@ import re
 import sys
 import tempfile
 import textwrap
-import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from app import aliases, db, extract, insights, ledger, pdftext, report, trips
+from app import aliases, db, deepseek, extract, insights, ledger, main, pdftext, report, trips
 from app.importer import Upload, process
-from codex import service
 
-from .fake_codex import reply
+from . import fake_deepseek
 
-FAKE = Path(__file__).with_name("fake_codex.py")
 A, B = b"%PDF-1.7 alpha", b"%PDF-1.7 beta"
 
 
@@ -28,25 +22,20 @@ class Extract(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ("codex", "pdftotext"):
-            tool = self.root / name
-            tool.write_text(f"#!{sys.executable}\n" + FAKE.read_text(encoding="utf8"))
-            tool.chmod(0o755)
-        # Настоящий сервис с подменой вместо Codex. Приложение ходит к нему по сети.
-        self.service = service.server(port=0)
-        threading.Thread(target=self.service.serve_forever, args=(0.02,), daemon=True).start()
-        self.addCleanup(self.service.server_close)
-        self.addCleanup(self.service.shutdown)
-        self.url = f"http://127.0.0.1:{self.service.server_port}"
-        extract.state["at"] = 0.0
+        tool = self.root / "pdftotext"
+        code = Path(fake_deepseek.__file__).read_text(encoding="utf8")
+        tool.write_text(f"#!{sys.executable}\n" + code)
+        tool.chmod(0o755)
+        (self.root / "deepseek.key").write_text("sk-test")
+        self.fake = fake_deepseek.server()
+        self.addCleanup(self.fake.server_close)
+        self.addCleanup(self.fake.shutdown)
         env = patch.dict(
             os.environ,
             FIN_DB=str(self.root / "test.db"),
-            CODEX_URL=self.url,
-            CODEX_HOME=str(self.root),
             DEEPSEEK_KEY_FILE=str(self.root / "deepseek.key"),
-            DEEPSEEK_URL="http://127.0.0.1:9",
-            CODEX_BIN=str(self.root / "codex"),
+            DEEPSEEK_URL=f"http://127.0.0.1:{self.fake.server_port}/responses",
+            DEEPSEEK_EFFORT="",
             PATH=f"{self.root}:{os.environ['PATH']}",
         )
         env.start()
@@ -57,7 +46,7 @@ class Extract(unittest.TestCase):
         with db.session() as c:
             return extract.overview(c)
 
-    def parse(self, data, model="codex"):
+    def parse(self, data, model="deepseek"):
         job = extract.start(data, "выписка.pdf", model)
         for _ in range(200):
             found = next(j for j in self.state()["jobs"] if j["id"] == job)
@@ -129,7 +118,7 @@ class Extract(unittest.TestCase):
         self.load([self.parse(A), self.parse(B)])
         extract.start(A + b" again", "ещё.pdf")
         time.sleep(1)
-        sent = (self.root / "prompts.txt").read_text(encoding="utf8")
+        sent = json.dumps(self.fake.seen, ensure_ascii=False)
         for secret in ("тестов", "мария", "сергеевна", "1111", "2222", "40817", "912", "улица"):
             self.assertNotIn(secret, sent.casefold().replace("ул. тестовая", "улица"), secret)
         self.assertIn("[ЛИЦО", sent)
@@ -142,10 +131,10 @@ class Extract(unittest.TestCase):
 
     def test_repeat_and_known_account(self):
         self.load([self.parse(A)])
-        calls = (self.root / "prompts.txt").stat().st_size
+        calls = len(self.fake.seen)
         again = self.parse(A)
         # Тот же файл не отправляется повторно, а счёт уже известен.
-        self.assertEqual((self.root / "prompts.txt").stat().st_size, calls)
+        self.assertEqual(len(self.fake.seen), calls)
         self.assertEqual(again["parts"][0]["account"], "Демо Альфа · дебетовая *1111")
         choice = extract.Choice(
             jobs=[again["id"]], accounts={again["parts"][0]["key"]: again["parts"][0]["account"]}
@@ -157,107 +146,89 @@ class Extract(unittest.TestCase):
             )
 
     def test_failures(self):
-        for mode, text in (("tool", "инструмент"), ("fail", "usage limit")):
-            (self.root / "mode").write_text(mode)
-            self.assertIn(text, self.parse(A)["error"])
-        (self.root / "mode").write_text("")
-        self.assertEqual(self.parse(A)["status"], "ready")
         self.assertRaises(ValueError, extract.start, b"MZ", "x")
+        self.assertEqual(self.parse(A)["status"], "ready")
         with db.session(True) as c:
             c.execute("UPDATE extractions SET status='running'")
         extract.interrupted()
         self.assertIn("перезапустили", self.state()["jobs"][0]["error"])
-        with patch.dict(os.environ, CODEX_BIN="/нет/codex"):
-            self.assertIn("не установлен", self.parse(A)["error"])
+        # Сеть пропала. Приложение работает, а выписку можно выбрать ещё раз.
+        with patch.dict(os.environ, DEEPSEEK_URL="http://127.0.0.1:9"):
+            self.assertIn("не отвечает", self.parse(A)["error"])
+        self.assertEqual(self.parse(A)["status"], "ready")
 
-    def deepseek(self, *replies):
-        """Местный сервер вместо DeepSeek. Каждому запросу отвечает по очереди, затем правильно."""
-        queue, seen = list(replies), []
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                seen.append((self.headers["Authorization"], body))
-                code, text, status = queue.pop(0) if queue else (200, None, "completed")
-                if text is None:
-                    text = json.dumps(reply(body["input"], json.dumps(body["text"])))
-                data = dict(
-                    status=status,
-                    output=[
-                        dict(type="reasoning", content=[dict(type="output_text", text="мысли")]),
-                        dict(type="message", content=[dict(type="output_text", text=text)]),
-                    ],
-                    usage=dict(input_tokens=1000, output_tokens=50),
-                )
-                self.send_response(code)
-                self.end_headers()
-                self.wfile.write(json.dumps(data).encode())
-
-            def log_message(self, *args):
-                pass
-
-        fake = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=fake.serve_forever, args=(0.02,), daemon=True).start()
-        self.addCleanup(fake.server_close)
-        self.addCleanup(fake.shutdown)
-        os.environ["DEEPSEEK_URL"] = f"http://127.0.0.1:{fake.server_port}/responses"
-        return seen
-
-    def test_deepseek(self):
+    def test_key(self):
+        deepseek.key_file().unlink()
+        self.assertFalse(main.extract_state()["connected"])
+        self.assertIn("ключ", self.parse(A)["error"])
+        self.assertEqual(self.fake.seen, [])
         with patch("getpass.getpass", return_value="два слова"):
-            self.assertRaises(SystemExit, service.save_key)
-        self.assertIn("ключ", self.parse(A, "deepseek")["error"])
-        with patch("getpass.getpass", return_value=" sk-test "), patch("builtins.print"):
-            service.save_key()
-        self.assertEqual(service.key_file().stat().st_mode & 0o777, 0o600)
-        extract.state["at"] = 0.0
-        self.assertTrue(extract.connected()["deepseek"])
-        seen = self.deepseek()
-        job = self.parse(A, "deepseek")
+            self.assertRaises(SystemExit, deepseek.save_key)
+        with patch("getpass.getpass", return_value=" sk-new "), patch("builtins.print"):
+            deepseek.save_key()
+        self.assertEqual(deepseek.key_file().stat().st_mode & 0o777, 0o600)
+        self.assertTrue(main.extract_state()["connected"])
+        self.assertEqual(self.parse(A)["status"], "ready")
+        self.assertEqual({s[0] for s in self.fake.seen}, {"Bearer sk-new"})
+
+    def test_models(self):
+        job = self.parse(A)
         self.assertEqual((job["error"], job["model"]), ("", "DeepSeek Flash"))
         self.assertEqual(job["usage"] | {"seconds": 0}, dict(seconds=0, input=2000, output=100))
-        self.assertEqual({s[0] for s in seen}, {"Bearer sk-test"})
-        self.assertEqual({s[1]["model"] for s in seen}, {"deepseek-flash"})
-        self.assertEqual(seen[0][1]["reasoning"], {"effort": "high"})
-        self.assertNotIn("tools", seen[0][1])
-        self.assertNotIn("Мария", json.dumps(seen, ensure_ascii=False))
+        sent = self.fake.seen[0][1]
+        self.assertEqual((sent["model"], sent["reasoning"]), ("deepseek-flash", {"effort": "high"}))
+        self.assertNotIn("tools", sent)
         # Тот же файл разбирают обе модели, результаты совпадают.
-        other = self.parse(A)
+        self.fake.seen.clear()
+        other = self.parse(A, "deepseek-pro")
+        self.assertEqual({s[1]["model"] for s in self.fake.seen}, {"deepseek-v4-pro"})
+        self.assertEqual(other["model"], "DeepSeek Pro")
         self.assertNotEqual(other["id"], job["id"])
-        self.assertEqual(other["usage"] | {"seconds": 0}, dict(seconds=0, input=200, output=14))
         self.load([other])
         with db.session() as c:
             choice = extract.Choice(
                 jobs=[job["id"]], accounts={job["parts"][0]["key"]: "Демо Альфа · дебетовая *1111"}
             )
             self.assertEqual(process(c, Upload(**extract.build(c, choice)))["new_transactions"], 0)
+        # В старых копиях базы есть разборы и выводы модели, которой в приложении уже нет.
+        with db.session(True) as c:
+            c.execute("UPDATE extractions SET model='codex'")
+        self.assertEqual(self.state()["jobs"][0]["model"], "codex")
+        self.analyse(model="deepseek-pro")
+        self.assertEqual(self.fake.seen[-1][1]["model"], "deepseek-v4-pro")
+        with db.session(True) as c:
+            c.execute("UPDATE insights SET model='codex'")
+        self.assertEqual(main.insights_state(report.Filters())["last"]["model"], "codex")
+        self.assertRaises(
+            ValueError, insights.Start, filters=report.Filters(), model="codex", digest=""
+        )
 
     def test_deepseek_failures(self):
-        service.key_file().write_text("sk-test")
         ok = "completed"
         for replies, text in (
             ([(401, "sk-test", ok)], "не принял ключ"),
             ([(402, "", ok)], "закончились деньги"),
             ([(429, "", ok)] * 3, "ограничил"),
             ([(200, "{", ok)], "неполный"),
+            ([(200, "", ok)], "неполный"),
             ([(200, "{}", "incomplete")], "неполный"),
             ([(200, '{"sections":[{}]}', ok)] * 2, "не в том виде"),
         ):
-            self.deepseek(*replies)
-            with patch.object(service, "PAUSE", 0):
-                error = self.parse(A, "deepseek")["error"]
+            self.fake.queue[:] = replies
+            with patch.object(deepseek, "PAUSE", 0):
+                error = self.parse(A)["error"]
             self.assertIn(text, error)
             self.assertNotIn("sk-test", error)
         # Разовые сбои не мешают.
-        self.deepseek((503, "", ok), (200, '{"sections":1}', ok))
-        with patch.object(service, "PAUSE", 0):
-            self.assertEqual(self.parse(A, "deepseek")["status"], "ready")
+        self.fake.queue[:] = [(503, "", ok), (200, '{"sections":1}', ok)]
+        with patch.object(deepseek, "PAUSE", 0):
+            self.assertEqual(self.parse(A)["status"], "ready")
 
-    def analyse(self, wait=True, **filters):
+    def analyse(self, wait=True, model="deepseek", **filters):
         f = report.Filters(**filters)
         with db.session() as c:
             state = insights.view(c, f)
-        insights.start(insights.Start(filters=f, model="codex", digest=state["digest"]))
+        insights.start(insights.Start(filters=f, model=model, digest=state["digest"]))
         for _ in range(200):
             with db.session() as c:
                 state = insights.view(c, f)
@@ -275,9 +246,11 @@ class Extract(unittest.TestCase):
         self.load([self.parse(A), self.parse(B)])
         state = self.analyse()
         run = state["last"]
-        self.assertEqual((run["status"], run["same"], run["model"]), ("ready", True, "Codex"))
+        self.assertEqual(
+            (run["status"], run["same"], run["model"]), ("ready", True, "DeepSeek Flash")
+        )
         self.assertEqual(run["scope"], "1 – 30 ноября · Все счета")
-        self.assertEqual(run["usage"] | {"seconds": 0}, dict(seconds=0, input=100, output=7))
+        self.assertEqual(run["usage"] | {"seconds": 0}, dict(seconds=0, input=1000, output=50))
         # Число из головы, неизвестный факт и вывод без опоры на факты отброшены.
         result = run["result"]
         self.assertEqual(
@@ -352,7 +325,7 @@ class Extract(unittest.TestCase):
         self.assertNotIn("Ozon", less.text)
         self.assertIn("исключил", less.text)
         # Имя в ответе восстанавливается для показа.
-        answer = json.loads(json.dumps(reply(insights.PROMPT + fact.text, "summary")))
+        answer = json.loads(json.dumps(fake_deepseek.reply(insights.PROMPT + fact.text, "summary")))
         result = insights.assemble(answer, fact, masker)
         self.assertTrue(result["items"][-1]["parts"][0].startswith("Мария Сергеевна"))
 
@@ -383,7 +356,7 @@ class Extract(unittest.TestCase):
             self.assertIn("Кофейня у дома", text)
             self.assertNotIn("Кофе Дома", text)
         # Владелец видит своё название и на экране инсайтов.
-        answer = json.loads(json.dumps(reply(insights.PROMPT + fact.text, "summary")))
+        answer = json.loads(json.dumps(fake_deepseek.reply(insights.PROMPT + fact.text, "summary")))
         result = insights.assemble(answer, fact, masker)
         self.assertTrue(result["items"][-1]["parts"][0].startswith("Няня Маша"))
         # Магазин, объединённый с человеком, уходит под названием из выписки.
@@ -463,48 +436,29 @@ class Extract(unittest.TestCase):
         self.assertEqual(insights.between("2026-09-30", "2026-10-02"), "30 сентября – 2 октября")
 
     def test_insights_failures(self):
+        broke = (402, "", "completed")
         self.load([self.parse(A)])
-        (self.root / "mode").write_text("fail")
+        self.fake.queue.append(broke)
         state = self.analyse()
         self.assertEqual((state["last"]["status"], state["ready"]), ("failed", None))
-        self.assertIn("usage limit", state["last"]["error"])
-        (self.root / "mode").write_text("")
+        self.assertIn("закончились деньги", state["last"]["error"])
         ready = self.analyse()["ready"]
         # Неудачная попытка не прячет прежние выводы.
-        (self.root / "mode").write_text("fail")
+        self.fake.queue.append(broke)
         state = self.analyse()
         self.assertEqual((state["last"]["status"], state["ready"]["id"]), ("failed", ready["id"]))
         with self.assertRaisesRegex(ValueError, "изменились"):
-            insights.start(insights.Start(filters=report.Filters(), model="codex", digest="старая"))
+            insights.start(
+                insights.Start(filters=report.Filters(), model="deepseek", digest="старая")
+            )
         # Второй разбор не начинается, пока идёт первый. Перезапуск его прерывает.
         with db.session(True) as c:
             c.execute("UPDATE insights SET status='running' WHERE id=?", (ready["id"],))
-        body = insights.Start(filters=report.Filters(), model="codex", digest=state["digest"])
+        body = insights.Start(filters=report.Filters(), model="deepseek", digest=state["digest"])
         self.assertEqual(insights.start(body), ready["id"])
         insights.interrupted()
         with db.session() as c:
             self.assertIsNone(insights.view(c, report.Filters())["ready"])
-
-    def test_service(self):
-        self.assertEqual(extract.connected(), {"codex": True, "deepseek": False})
-        # Чужой запрос без заголовка, лишний путь и неполное тело до Codex не доходят.
-        for path, headers, body in (
-            ("/ask", {}, b'{"prompt":"x","schema":{},"model":"codex"}'),
-            ("/other", {"X-Fin": "1"}, b'{"prompt":"x","schema":{},"model":"codex"}'),
-            ("/ask", {"X-Fin": "1"}, b'{"prompt":"x","schema":{},"model":"gpt"}'),
-            ("/ask", {"X-Fin": "1"}, b'{"prompt":"x"}'),
-            ("/ask", {"X-Fin": "1"}, b"[]"),
-        ):
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(urllib.request.Request(self.url + path, body, headers))
-            self.assertEqual(caught.exception.code, 400)
-            caught.exception.close()
-        self.assertFalse((self.root / "prompts.txt").exists())
-        # Сервис остановлен. Приложение работает, а выписку можно выбрать ещё раз.
-        with patch.dict(os.environ, CODEX_URL="http://127.0.0.1:9"):
-            self.assertIn("не отвечает", self.parse(A)["error"])
-            self.assertFalse(any(extract.connected().values()))
-        self.assertEqual(self.parse(A)["status"], "ready")
 
     def wrong(self, change):
         """Разбор, в котором модель каждый раз ошибается одинаково."""

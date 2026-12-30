@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import date
 from typing import Literal
 
-from . import aliases, db, extract, ledger, report, trips
+from . import aliases, db, deepseek, extract, ledger, report, trips
 from .contract import Model
 
 SECTIONS = (
@@ -621,7 +621,7 @@ def assemble(answer, fact, masker):
 
 class Start(Model):
     filters: report.Filters
-    model: Literal["codex", "deepseek"]
+    model: Literal["deepseek", "deepseek-pro"]
     digest: str
 
 
@@ -675,7 +675,7 @@ def view(conn, f):
             return None
         return {k: row[k] for k in ("id", "scope", "status", "error", "created")} | dict(
             same=row["digest"] == fact.digest,
-            model=extract.MODELS[row["model"]],
+            model=deepseek.title(row["model"]),
             usage=json.loads(row["usage"]),
             result=json.loads(row["result"] or "null"),
         )
@@ -708,7 +708,7 @@ def work(run, fact, masker, model):
             output=sum(t[1] for t in usage),
         )
         update(run, status="ready", result=json.dumps(result), usage=json.dumps(spent))
-    except extract.ModelError as exc:
+    except deepseek.ModelError as exc:
         update(run, status="failed", error=str(exc))
     except Exception as exc:
         update(run, status="failed", error=f"Сбой разбора · {type(exc).__name__}")

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Подмена codex и pdftotext для тестов. Банки, люди и суммы вымышлены."""
+"""Подмена DeepSeek и pdftotext для тестов. Банки, люди и суммы вымышлены."""
 
 import json
-import os
 import re
 import sys
-from pathlib import Path
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ALPHA = """Демо Альфа          Выписка по счёту дебетовой карты
 Владелец: ТЕСТОВ ТЕСТ ТЕСТОВИЧ
@@ -106,30 +106,6 @@ def rows(lines, first, last):
     return {"rows": result}
 
 
-def codex(args):
-    if args[:2] == ["login", "status"]:
-        return 0
-    prompt = sys.stdin.read()
-    if log := os.getenv("CODEX_HOME"):
-        with (Path(log) / "prompts.txt").open("a", encoding="utf8") as file:
-            file.write(prompt)
-        mode = Path(log) / "mode"
-        mode = mode.read_text() if mode.exists() else ""
-        if mode == "tool":
-            print(json.dumps({"type": "item.completed", "item": {"type": "command_execution"}}))
-        if mode == "fail":
-            print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit"}}))
-            return 1
-    schema = Path(args[args.index("--output-schema") + 1]).read_text()
-    output = Path(args[args.index("--output-last-message") + 1])
-    output.write_text(json.dumps(reply(prompt, schema)), encoding="utf8")
-    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ""}}))
-    print(
-        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}})
-    )
-    return 0
-
-
 def insights(facts):
     def ref(title):
         """Первая ссылка в строке с этим названием."""
@@ -165,9 +141,39 @@ def reply(prompt, schema):
     return rows(lines, *map(int, re.search(r"в строках с (\d+) по (\d+)", prompt).groups()))
 
 
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.seen.append((self.headers["Authorization"], body))
+        queue = self.server.queue
+        code, text, status = queue.pop(0) if queue else (200, None, "completed")
+        if text is None:
+            text = json.dumps(reply(body["input"], json.dumps(body["text"])))
+        data = dict(
+            status=status,
+            output=[
+                dict(type="reasoning", content=[dict(type="output_text", text="мысли")]),
+                dict(type="message", content=[dict(type="output_text", text=text)]),
+            ],
+            usage=dict(input_tokens=1000, output_tokens=50),
+        )
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(json.dumps(data).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def server():
+    """Местный сервер вместо DeepSeek. Сначала отдаёт ответы из queue, затем правильные."""
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    fake.queue, fake.seen = [], []
+    threading.Thread(target=fake.serve_forever, args=(0.02,), daemon=True).start()
+    return fake
+
+
+# Этот же файл под именем pdftotext заменяет программу, которая читает PDF.
 if __name__ == "__main__":
-    if Path(sys.argv[0]).name == "pdftotext":
-        data = sys.stdin.buffer.read()
-        sys.stdout.write((BETA if b"beta" in data else ALPHA) + "\f")
-    else:
-        sys.exit(codex(sys.argv[1:]))
+    data = sys.stdin.buffer.read()
+    sys.stdout.write((BETA if b"beta" in data else ALPHA) + "\f")

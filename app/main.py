@@ -9,7 +9,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import aliases, db, extract, importer, insights, ledger, trips
+from . import aliases, db, deepseek, extract, importer, insights, ledger, trips
 from .contract import Model, Positive
 from .report import Filters, dashboard
 
@@ -135,16 +135,16 @@ def rule_save(rule: ledger.Rule):
 
 
 @app.post("/api/extract/upload")
-async def extract_upload(request: Request, name: str = "", model: str = "codex"):
-    if model not in extract.MODELS:
+async def extract_upload(request: Request, name: str = "", model: str = "deepseek"):
+    if model not in deepseek.MODELS:
         raise ValueError("Неизвестная модель")
     data = bytearray()
     async for part in request.stream():
         data += part
         if len(data) > extract.LIMIT:
             raise ValueError("Файл больше 20 МБ")
-    if not (await run_in_threadpool(extract.connected))[model]:
-        raise ValueError(f"{extract.MODELS[model]} не подключён")
+    if not deepseek.key():
+        raise ValueError("DeepSeek не подключён")
     return {"id": await run_in_threadpool(extract.start, bytes(data), name, model)}
 
 
@@ -152,7 +152,7 @@ async def extract_upload(request: Request, name: str = "", model: str = "codex")
 def extract_state():
     with db.session() as conn:
         state = extract.overview(conn)
-    return state | {"connected": extract.connected()}
+    return state | {"connected": bool(deepseek.key())}
 
 
 @app.post("/api/extract/build")
@@ -177,13 +177,13 @@ def extract_remove(job: int):
 def insights_state(filters: Filters):
     with db.session() as conn:
         state = insights.view(conn, filters)
-    return wire(state) | {"connected": extract.connected()}
+    return wire(state) | {"connected": bool(deepseek.key())}
 
 
 @app.post("/api/insights/start")
 def insights_start(body: insights.Start):
-    if not extract.connected()[body.model]:
-        raise ValueError(f"{extract.MODELS[body.model]} не подключён")
+    if not deepseek.key():
+        raise ValueError("DeepSeek не подключён")
     return {"id": insights.start(body)}
 
 

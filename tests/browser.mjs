@@ -9,33 +9,23 @@ import os from 'node:os'
 import path from 'node:path'
 
 const folder = await mkdtemp(path.join(os.tmpdir(), 'fin-smoke-'))
-// Настоящий Codex в тесте не нужен. Подмена отвечает по вымышленным выпискам.
+// Настоящий DeepSeek в тесте не нужен. Подмена отвечает по вымышленным выпискам.
 const python = process.env.PYTHON || 'python'
 const executable = path.isAbsolute(python) ? python : '/usr/bin/env ' + python
-for (const name of ['codex', 'pdftotext']) {
-  const tool = path.join(folder, name)
-  await writeFile(tool, '#!' + executable + '\n' + (await readFile('tests/fake_codex.py', 'utf8')))
-  await chmod(tool, 0o755)
-}
-// Сервис Codex запускается отдельно, как и в Docker.
-const service = spawn(
+const tool = path.join(folder, 'pdftotext')
+await writeFile(tool, '#!' + executable + '\n' + (await readFile('tests/fake_deepseek.py', 'utf8')))
+await chmod(tool, 0o755)
+const keyFile = path.join(folder, 'deepseek.key')
+const deepseek = spawn(
   python,
   [
     '-u',
     '-c',
-    'from codex.service import server; s = server(port=0); print(s.server_port); s.serve_forever()',
+    'import time; from tests.fake_deepseek import server; print(server().server_port); time.sleep(3600)',
   ],
-  {
-    env: {
-      ...process.env,
-      CODEX_HOME: folder,
-      CODEX_BIN: path.join(folder, 'codex'),
-      DEEPSEEK_KEY_FILE: path.join(folder, 'deepseek.key'),
-    },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  },
+  { stdio: ['ignore', 'pipe', 'inherit'] },
 )
-const [servicePort] = await once(createInterface({ input: service.stdout }), 'line', {
+const [deepseekPort] = await once(createInterface({ input: deepseek.stdout }), 'line', {
   signal: AbortSignal.timeout(10000),
 })
 const server = spawn(
@@ -55,7 +45,8 @@ with socket.socket() as sock:
     env: {
       ...process.env,
       FIN_DB: path.join(folder, 'test.db'),
-      CODEX_URL: 'http://127.0.0.1:' + servicePort,
+      DEEPSEEK_URL: 'http://127.0.0.1:' + deepseekPort + '/responses',
+      DEEPSEEK_KEY_FILE: keyFile,
       PATH: folder + ':' + process.env.PATH,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -108,7 +99,7 @@ try {
     const read = (file) => readFile('examples/' + name + '/' + file, 'utf8')
     const job = { id: 1, label: name, status: 'ready', model: 'Пример', usage: {}, parts: [] }
     sample = {
-      state: { jobs: [job], accounts: [], connected: { codex: true } },
+      state: { jobs: [job], accounts: [], connected: true },
       build: { transactions: await read('transactions.csv'), statements: await read('statements.json') },
       finish: {},
     }
@@ -368,17 +359,20 @@ try {
     mimeType: 'application/pdf',
     buffer: Buffer.from('%PDF-1.7 ' + name),
   })
-  await page.getByLabel('DeepSeek Flash').check()
-  await page.getByText('docker compose exec codex python service.py key').waitFor()
+  // Пока ключа нет, файл выбрать нельзя.
+  await page.getByText('docker compose exec dashboard python -m app.deepseek key').waitFor()
   assert(await page.getByLabel('Файлы PDF').isDisabled())
   await width()
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'Модель-390.png') })
-  await page.getByLabel('Codex', { exact: true }).check()
+  await writeFile(keyFile, 'sk-test')
+  await page.reload()
+  await nav('Импорт')
+  assert(await page.getByLabel('DeepSeek Flash').isChecked())
   await page.getByLabel('Файлы PDF').setInputFiles([pdf('alpha'), pdf('beta')])
   await page.getByText(/Демо Альфа · 01.11.2026 — 30.11.2026 · операций 6/).waitFor()
   await page.getByText(/Демо Бета · 01.11.2026 — 30.11.2026 · операций 3/).waitFor()
   await page
-    .getByText(/Codex · \d+ с · токенов 200 на входе, 14 на выходе/)
+    .getByText(/DeepSeek Flash · \d+ с · токенов 2\s000 на входе, 100 на выходе/)
     .first()
     .waitFor()
   await width()
@@ -394,8 +388,10 @@ try {
   await width()
   if (process.env.SHOTS)
     await page.screenshot({ path: path.join(process.env.SHOTS, 'Импорт-390.png'), fullPage: true })
-  // Счёт уже известен, поэтому сверка открывается сама.
+  // Другая модель разбирает тот же файл заново. Счёт уже известен, поэтому сверка открывается сама.
+  await page.getByLabel('DeepSeek Pro').check()
   await page.getByLabel('Файлы PDF').setInputFiles([pdf('alpha')])
+  await page.getByText(/DeepSeek Pro · \d+ с/).waitFor()
   await page.getByText('Все документы уже загружены.').waitFor()
   await click('Убрать')
   await nav('На разбор')
@@ -451,7 +447,7 @@ try {
   )
 } finally {
   await browser?.close()
-  for (const child of [server, service]) {
+  for (const child of [server, deepseek]) {
     if (child.exitCode !== null) continue
     const ended = once(child, 'exit')
     child.kill()

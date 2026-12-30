@@ -34,7 +34,7 @@ type State = {
   text: string
   last: Run | null
   ready: Run | null
-  connected: Record<string, boolean>
+  connected: boolean
 }
 // SQLite хранит время по Гринвичу.
 const at = (created: string) =>
@@ -221,8 +221,8 @@ export function Insights({
         <summary>Что уйдёт в модель</summary>
         <p>
           Только эти показатели, без выписок и описаний операций. Имена людей, в том числе заданные вами в
-          правилах, заменены метками или псевдонимами из выписки. Названия поездок и ваши названия платежей
-          не передаются.
+          правилах, заменены метками или псевдонимами из выписки. Названия поездок и ваши названия платежей не
+          передаются.
         </p>
         <pre className="sent">{state.text || 'За этот период расходов нет'}</pre>
       </details>
@@ -230,7 +230,7 @@ export function Insights({
       {state.last?.status === 'failed' && <p role="alert">{state.last.error}</p>}
       <button
         className="primary"
-        disabled={busy || running || !state.text || !state.connected[model]}
+        disabled={busy || running || !state.text || !state.connected}
         onClick={start}
       >
         {running ? 'Модель пишет выводы…' : run ? 'Составить заново' : 'Составить выводы'}

@@ -4,59 +4,27 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from functools import partial
-from http.client import HTTPException
 
-from . import aliases, db, ledger, pdftext
+from . import aliases, db, deepseek, ledger, pdftext
 from .contract import CATEGORIES, Hint, Model, Row
+from .deepseek import ModelError
 
 LIMIT = 20 * 1024 * 1024
 CHUNK = 60
 AHEAD = 15
 HEADER = 45
 BLOCK = 14
-# Чуть больше, чем сам сервис ждёт модель.
-TIMEOUT = 630
-MODELS = {"codex": "Codex", "deepseek": "DeepSeek Flash"}
-# Одновременных обращений на всё приложение. Codex запускает процесс, DeepSeek только ждёт ответ.
-PARALLEL = {"codex": 5, "deepseek": 20}
 ATTEMPTS = 3
-SLOTS = {model: threading.Semaphore(n) for model, n in PARALLEL.items()}
-# Свой контейнер рядом, поэтому системный прокси не нужен.
-HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-class ModelError(Exception):
-    """Причина для владельца. Текст выписки сюда не попадает."""
-
-
-def call(path, timeout, body=None):
-    """Обращение к сервису моделей. Его код лежит в codex/service.py."""
-    request = urllib.request.Request(
-        os.getenv("CODEX_URL", "http://127.0.0.1:8010") + path,
-        None if body is None else json.dumps(body).encode(),
-        {"Content-Type": "application/json", "X-Fin": "1"},
-    )
-    try:
-        with HTTP.open(request, timeout=timeout) as response:
-            return json.loads(response.read(LIMIT))
-    except urllib.error.HTTPError as exc:
-        try:
-            reason = str(json.loads(exc.read(LIMIT))["error"])[:400]
-        except (ValueError, KeyError, TypeError):
-            reason = "Сервис моделей вернул ошибку"
-        raise ModelError(reason) from None
-    except (OSError, HTTPException, ValueError):
-        raise ModelError("Сервис моделей не отвечает") from None
+# Одновременных обращений к модели на всё приложение.
+PARALLEL = 20
+SLOTS = threading.Semaphore(PARALLEL)
 
 
 def fits(value, schema):
@@ -75,33 +43,15 @@ def fits(value, schema):
     return isinstance(value, str) and value in schema.get("enum", [value])
 
 
-def ask(prompt, schema, model="codex", usage=None):
-    with SLOTS[model]:
+def ask(prompt, schema, model="deepseek", usage=None):
+    with SLOTS:
         for _ in range(2):
-            try:
-                reply = call("/ask", TIMEOUT, dict(prompt=prompt, schema=schema, model=model))
-            except ModelError:
-                state["at"] = 0.0
-                raise
+            answer, tokens = deepseek.ask(prompt, schema, model)
             if usage is not None:
-                usage.append(reply["tokens"])
-            if fits(reply["answer"], schema):
-                return reply["answer"]
+                usage.append(tokens)
+            if fits(answer, schema):
+                return answer
     raise ModelError("Модель дважды ответила не в том виде")
-
-
-state = {"at": 0.0, "ready": {}}
-
-
-def connected():
-    """Какие модели готовы к работе."""
-    if time.monotonic() - state["at"] > 20 or not state["at"]:
-        try:
-            ready = call("/status", 25)
-        except ModelError:
-            ready = {}
-        state.update(at=time.monotonic(), ready=ready)
-    return {model: bool(state["ready"].get(model)) for model in MODELS}
 
 
 def shape(**fields):
@@ -572,7 +522,9 @@ def unify(rows, merchants):
                 r["merchant"] = best
 
 
-def extract(data, masker, merchants, prefix, progress=lambda text: None, model="codex", usage=None):
+def extract(
+    data, masker, merchants, prefix, progress=lambda text: None, model="deepseek", usage=None
+):
     request = partial(ask, model=model, usage=usage)
     pages, lines = pdftext.read(data)
     hidden = masker.hide_lines([text for _, text in lines])
@@ -595,7 +547,7 @@ def extract(data, masker, merchants, prefix, progress=lambda text: None, model="
             progress(f"Разбираем операции · часть {done[0]} из {len(tasks)}")
 
     progress(f"Разбираем операции · часть 0 из {len(tasks)}")
-    with ThreadPoolExecutor(max_workers=PARALLEL[model]) as pool:
+    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
         parts = list(
             pool.map(
                 lambda t: rows_of(request, lines, masked, t[1], context, t[2], t[3], step), tasks
@@ -710,13 +662,13 @@ def work(job, data, model):
         update(job, status="failed", progress="", error=f"Сбой разбора · {type(exc).__name__}")
 
 
-def start(data, label, model="codex"):
+def start(data, label, model="deepseek"):
     if len(data) > LIMIT:
         raise ValueError("Файл больше 20 МБ")
     if not data.startswith(b"%PDF-"):
         raise ValueError("Это не PDF")
     # Для сравнения один и тот же файл можно разобрать каждой моделью.
-    digest = hashlib.sha256(data if model == "codex" else model.encode() + data).hexdigest()
+    digest = hashlib.sha256(model.encode() + data).hexdigest()
     with db.session(True) as conn:
         old = conn.execute("SELECT id,status FROM extractions WHERE digest=?", (digest,)).fetchone()
         if old and old["status"] != "failed":
@@ -769,7 +721,11 @@ def overview(conn):
             )
         jobs.append(
             {f: job[f] for f in ("id", "label", "status", "progress", "error")}
-            | {"parts": parts, "model": MODELS[job["model"]], "usage": json.loads(job["usage"])}
+            | {
+                "parts": parts,
+                "model": deepseek.title(job["model"]),
+                "usage": json.loads(job["usage"]),
+            }
         )
     accounts = [r[0] for r in conn.execute("SELECT id FROM accounts ORDER BY id")]
     return dict(jobs=jobs, accounts=accounts)

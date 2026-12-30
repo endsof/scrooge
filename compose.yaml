@@ -4,22 +4,10 @@ services:
     init: true
     environment:
       FIN_DB: ${FIN_DB:-/data/ledger.sqlite3}
-      CODEX_URL: http://codex:8010
+      DEEPSEEK_EFFORT: ${DEEPSEEK_EFFORT:-}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ledger:/data
-  # Видит только текст с метками. Порт наружу не открыт, базы здесь нет.
-  codex:
-    build: ./codex
-    init: true
-    environment:
-      CODEX_MODEL: ${CODEX_MODEL:-}
-      CODEX_EFFORT: ${CODEX_EFFORT:-low}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-}
-      DEEPSEEK_EFFORT: ${DEEPSEEK_EFFORT:-}
-    volumes:
-      - codex:/codex
 volumes:
   ledger:
-  codex:
