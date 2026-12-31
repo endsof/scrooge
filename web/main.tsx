@@ -17,6 +17,7 @@ import {
   explanation,
   included,
   kinds,
+  matched,
   money,
   month,
   place,
@@ -132,7 +133,11 @@ function Detail({
                     ? 'Своя пара'
                     : 'Возможный свой перевод'}
               </b>
-              <p>Встречные суммы. Проверьте владельца и назначение.</p>
+              <p>
+                {matched(t)
+                  ? 'Приложение свело эти операции само. Если это разные платежи, разъедините их, и вместе они больше не окажутся.'
+                  : 'Встречные суммы. Проверьте владельца и назначение.'}
+              </p>
               <button onClick={() => open(id)}>
                 № {id} · {other.account} · {date(other.date)} {other.time} · {other.description} ·{' '}
                 {money(other.amount)} ↗
@@ -671,6 +676,7 @@ function App() {
                     data={data}
                     rows={filtered}
                     open={open}
+                    show={(title, test) => navigate('Операции', { title, test })}
                     reload={() => load()}
                   />
                 )}

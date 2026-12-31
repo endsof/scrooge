@@ -81,11 +81,13 @@ class Finance(unittest.TestCase):
         self.assertEqual(self.report()["batches"], [])
         self.commit(u)
         ids = self.ids()
+        rows = {r["id"]: r for r in self.report()["rows"]}
         for a, b in EXPECTED["month"]["matching_pairs"]:
-            with db.session(True) as c:
-                self.assertIn(ids[b], ledger.entries(c)[ids[a]]["candidates"])
-                ledger.pair(c, ids[a], ids[b])
-                self.assertRaises(ValueError, ledger.pair, c, ids[a], ids[b])
+            for x, y in ((ids[a], ids[b]), (ids[b], ids[a])):
+                self.assertEqual(rows[x]["pair"], y)
+                self.assertEqual(
+                    (rows[x]["origin"], rows[x]["status"]), (ledger.MATCHED, "proposed")
+                )
         self.assertNotEqual(ids["d03"], ids["d04"])
         self.check_expected("month")
         self.assertEqual(
@@ -384,6 +386,14 @@ class Finance(unittest.TestCase):
             t = ledger.entries(c)
             self.assertIsNone(t[ids["w01"]]["pair"])
             self.assertEqual(t[ids["d02"]]["status"], "unresolved")
+            # Разъединённая пара сама не возвращается и повторно не предлагается.
+            self.assertEqual(ledger.clear_pairs(t), [])
+            self.assertEqual(t[ids["d02"]]["candidates"], [ids["w01"]])
+            ledger.pair(c, ids["d02"], ids["w01"])
+            self.assertEqual(ledger.entries(c)[ids["d02"]]["status"], "confirmed")
+            self.assertRaises(ValueError, ledger.pair, c, ids["d02"], ids["w01"])
+            ledger.unpair(c, ids["w01"])
+            self.assertIsNone(ledger.entries(c)[ids["d02"]]["pair"])
             self.assertRaises(ValueError, ledger.pair, c, ids["d03"], ids["w01"])
             self.assertRaises(
                 ValueError,
@@ -661,23 +671,38 @@ class Finance(unittest.TestCase):
         self.assertEqual(self.load(upload())["new_transactions"], 0)
         self.check_expected("after_overlap_only", self.load(upload("overlap")))
 
+    def matched(self):
+        """Пары, которые приложение свело само."""
+        rows = {r["id"]: r for r in self.report()["rows"]}
+        found = [r for r in rows.values() if r["origin"] == ledger.MATCHED and r["amount"] < 0]
+        return [(r, rows[r["pair"]]) for r in sorted(found, key=lambda r: r["date"])]
+
     def test_clear_pairs(self):
         self.suggestions()
-        rows = {r["id"]: r for r in self.report()["rows"]}
-        found = self.report()["clear_pairs"]
-        self.assertEqual([(p["gap"], p["sure"]) for p in found], [(1, True), (2, True), (4, True)])
-        couples = [[p["a"], p["b"]] for p in found]
+        found = self.matched()
+        self.assertEqual([ledger.gap(a, b) for a, b in found], [1, 2, 4])
         # Одинаковая сумма в соседние дни не путает пары, отмена связана в пределах счёта.
-        self.assertEqual(rows[couples[2][0]]["account"], rows[couples[2][1]]["account"])
-        with db.session(True) as c:
-            for wrong in ([], couples + couples[:1], [[couples[0][0], couples[2][1]]]):
-                self.assertRaises(ValueError, ledger.pair_all, c, wrong)
-            ledger.pair_all(c, couples)
-        self.check_expected("suggestions_after_pairs")
+        self.assertEqual([a["account"] == b["account"] for a, b in found], [False, False, True])
         self.assertEqual(self.report()["clear_pairs"], [])
+        # Сведённое приложением в базу не пишется, разъединённое запоминается.
         with db.session(True) as c:
-            ledger.unpair(c, couples[2][0])
-        self.assertEqual(len(self.report()["clear_pairs"]), 1)
+            self.assertFalse(c.execute("SELECT count(*) FROM link_groups").fetchone()[0])
+            ledger.unpair(c, found[2][0]["id"])
+        self.assertEqual(len(self.matched()), 2)
+        self.assertEqual(self.report()["clear_pairs"], [])
+        couple = [t["id"] for t in found[2]]
+        with db.session(True) as c:
+            for wrong in ([], [couple, couple], [[couple[0], found[0][1]["id"]]]):
+                self.assertRaises(ValueError, ledger.pair_all, c, wrong)
+            ledger.pair_all(c, [couple])
+        self.assertEqual(len(self.matched()), 2)
+        self.check_expected("suggestions")
+        # Ни найденные, ни разъединённые пары откату не мешают, подтверждённая мешает.
+        with db.session(True) as c:
+            self.assertRaises(ValueError, rollback, c, 1)
+            ledger.unpair(c, couple[0])
+            rollback(c, 1)
+        self.assertEqual(self.report()["rows"], [])
 
     def test_doubtful_pairs(self):
         u = upload("suggestions")
@@ -687,9 +712,9 @@ class Finance(unittest.TestCase):
         u.transactions = u.transactions.replace("operation,18:04", "operation,21:04")
         self.load(u)
         found = self.report()["clear_pairs"]
-        self.assertEqual([p["sure"] for p in found], [True, False, False])
-        self.assertEqual({p["gap"] for p in found if not p["sure"]}, {None, 184})
-        # Два равных перевода почти в одно время неразличимы. Общего подтверждения нет.
+        self.assertEqual({(p["gap"], p["sure"]) for p in found}, {(None, False), (184, False)})
+        self.assertEqual(len(self.matched()), 1)
+        # Два равных перевода почти в одно время неразличимы, их разбирает владелец.
         u = upload("suggestions")
         u.transactions = u.transactions.replace(
             "2026-03-05,operation,12:02", "2026-03-04,operation,12:02"
@@ -697,15 +722,95 @@ class Finance(unittest.TestCase):
         with db.session(True) as c:
             rollback(c, 1)
         self.load(u)
-        self.assertEqual([p["gap"] for p in self.report()["clear_pairs"]], [4])
+        self.assertEqual([ledger.gap(a, b) for a, b in self.matched()], [4])
+        self.assertEqual(self.report()["clear_pairs"], [])
+
+    def test_strangers_in_pairs(self):
+        """Всё, что может быть чужим переводом, приложение само не сводит."""
+        at = dict(time="12:00")
+        self.transfers(
+            ("2026-03-01", -100000, "Перевод для [ЛИЦО1]", at),
+            ("2026-03-02", -200000, "Перевод по номеру [ТЕЛЕФОН2]", at),
+            ("2026-03-03", -300000, "Перевод", at | dict(merchant="friend1")),
+            ("2026-03-04", -400000, "Перевод для [ЛИЦО3]", at),
+            ("2026-03-05", -500000, "Перевод для [ЛИЦО3]", at),
+            ("2026-03-06", -600000, "Перевод", at),
+            # Время совпало не до минут или банк его не знает.
+            ("2026-03-07", -700000, "Перевод", dict(time="12:07")),
+            ("2026-03-08", -800000, "Перевод", dict(time="00:00")),
+            ("2026-03-09", -900000, "Перевод"),
+            # Отмена перевода тому же человеку и отмена с другим именем.
+            ("2026-03-10", -1000000, "Перевод для [ЛИЦО1]", at),
+            ("2026-03-10", 1000000, "Отмена перевода для [ЛИЦО1]", at),
+            ("2026-03-11", -1100000, "Перевод для [ЛИЦО1]", at),
+            ("2026-03-11", 1100000, "Отмена перевода для [ЛИЦО4]", at),
+        )
+        come = {5: 6, 8: 8, 9: 9}
+        self.transfers(
+            *(
+                (
+                    f"2026-03-0{come.get(n, n)}",
+                    n * 100000,
+                    "Пополнение",
+                    {} if n == 9 else dict(time="00:00") if n == 8 else at,
+                )
+                for n in range(1, 10)
+            ),
+            account="demo_other",
+        )
+
+        def amounts():
+            return [-a["amount"] // 100000 for a, _ in self.matched()]
+
+        def asked():
+            rows = {r["id"]: r["amount"] for r in self.report()["rows"]}
+            return sorted(-rows[p["a"]] // 100000 for p in self.report()["clear_pairs"])
+
+        self.assertEqual((amounts(), asked()), ([6, 10], [1, 2, 3, 4, 7, 8, 9, 11]))
+        # Имя узнано как своё. Совпавшая минута теперь убеждает, соседний день — только повод спросить.
+        with db.session(True) as c:
+            c.execute("INSERT INTO aliases(id,kind,value,shown,own) VALUES(3,'ЛИЦО','x','Я',1)")
+        self.assertEqual((amounts(), asked()), ([4, 6, 10], [1, 2, 3, 5, 7, 8, 9, 11]))
+        # Решение владельца по любой из сторон важнее.
+        with db.session(True) as c:
+            tx = next(r["id"] for r in ledger.entries(c).values() if r["amount"] == 600000)
+            ledger.unpair(c, tx)
+            ledger.edit(c, ledger.Edit(tx=tx, kind="income", category="", once=False))
+        self.assertEqual(amounts(), [4, 10])
+
+    def test_pairs_by_account_number(self):
+        """Номер своего счёта в операции важнее времени, но деньги не приходят раньше, чем ушли."""
+        text = "Перевод на [СЧЁТ1]"
+        with db.session(True) as c:
+            c.execute(
+                """INSERT INTO aliases(id,kind,value,shown,own,account)
+                VALUES(1,'СЧЁТ','0000','*0000',1,'demo_other')"""
+            )
+        self.transfers(
+            ("2026-03-02", -100000, text),
+            ("2026-03-12", -200000, text),
+            ("2026-03-22", -300000, text, dict(time="15:00")),
+            # Дальше трёх дней и два одинаковых прихода.
+            ("2026-04-02", -400000, text),
+            ("2026-04-12", -500000, text),
+        )
+        self.transfers(
+            ("2026-03-04", 100000, "Пополнение"),
+            ("2026-03-10", 200000, "Пополнение"),
+            ("2026-03-22", 300000, "Пополнение", dict(time="09:00")),
+            ("2026-04-06", 400000, "Пополнение"),
+            ("2026-04-12", 500000, "Пополнение"),
+            ("2026-04-13", 500000, "Пополнение"),
+            account="demo_other",
+        )
+        self.assertEqual([-a["amount"] for a, _ in self.matched()], [100000])
+        self.assertEqual([p["sure"] for p in self.report()["clear_pairs"]], [True, True])
 
     def test_rules(self):
         self.suggestions()
-        with db.session(True) as c:
-            ledger.pair_all(c, [[p["a"], p["b"]] for p in ledger.clear_pairs(ledger.entries(c))])
         plan = self.rule("Капремонт", save=False, kind="expense")
         self.assertEqual((len(plan["changes"]), plan["delta"]), (2, 500000))
-        self.check_expected("suggestions_after_pairs")
+        self.check_expected("suggestions")
         self.rule("Капремонт", kind="expense")
         self.check_expected("suggestions_after_rule")
         self.assertEqual(self.category("Жильё и ЖКХ"), 500000)
@@ -800,11 +905,10 @@ class Finance(unittest.TestCase):
         self.assertEqual(part["months"], data["months"])
         one = self.report(account=data["rows"][0]["account"])
         self.assertLess(one["months"][0]["purchases"], 6)
-        # Своя кредитка уходит из таблицы кредитов после подтверждения пары.
-        ids = self.ids()
+        # Своей кредитки в таблице кредитов нет, пока владелец не разъединит пару.
         with db.session(True) as c:
-            ledger.pair(c, ids["d05"], ids["c01"])
-        self.assertEqual(self.overview(self.report())["loans"], expected["loans_after_pairs"])
+            ledger.unpair(c, self.ids()["d05"])
+        self.assertEqual(self.overview(self.report())["loans"], expected["loans_after_unpair"])
 
     def test_months(self):
         self.month()

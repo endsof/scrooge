@@ -86,14 +86,15 @@ class Extract(unittest.TestCase):
         report = self.report()
         self.assertEqual(report["metrics"]["net_expenses"], 448000)
         self.assertEqual(self.state()["jobs"], [])
-        # Обе пары найдены по меткам, хотя время расходится на часы и сутки.
+        # Обе пары найдены по меткам, хотя время расходится на часы и сутки. О незнакомом телефоне
+        # приложение спрашивает.
         pairs = report["clear_pairs"]
         self.assertEqual(
-            [(p["why"], p["sure"]) for p in pairs],
-            [("номер счёта совпал", True), ("получатель или отправитель — вы", True)],
+            [(p["why"], p["sure"]) for p in pairs], [("получатель или отправитель — вы", True)]
         )
         rows = {r["id"]: r for r in report["rows"]}
-        self.assertEqual({rows[p["a"]]["amount"] for p in pairs}, {-700000, -500000})
+        paired = {r["amount"] for r in rows.values() if r["origin"] == ledger.MATCHED}
+        self.assertEqual(paired | {rows[pairs[0]["a"]]["amount"]}, {-700000, 700000, -500000})
         # Перевод другому человеку остаётся вопросом, но подписан настоящим именем.
         other = [r for r in report["rows"] if r["status"] == "unresolved" and r["amount"] < 0]
         self.assertEqual([r["merchant"] for r in other], ["Мария Сергеевна К."])

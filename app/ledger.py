@@ -43,9 +43,12 @@ RULE = "Правило владельца"
 OWNER = "Владелец"
 SELF = "Перевод себе"
 MONTHLY = "Повторяет платёж по кредиту"
+MATCHED = "Найдена пара"
 UNDO = "Отмена решения"
 # Минут между сторонами перевода, при которых пара считается вероятной.
 PAIR_MINUTES = 10
+# То же для пары, которую приложение сводит без вопроса.
+SAME_MINUTES = 5
 # Дней, если номер счёта второй стороны прямо указан в операции. Межбанк бывает небыстрым.
 PAIR_DAYS = 3
 # Дней между соседними платежами по рассрочке. Срок сдвигают выходные и досрочное погашение.
@@ -157,6 +160,13 @@ def named_account(a, b):
     return b["account"] in a["to_accounts"] or a["account"] in b["to_accounts"]
 
 
+def people(t):
+    """Метки имён и телефонов в операции."""
+    row = t["sources"][0]["row"]
+    found = aliases.labels(row["description"] + row.get("merchant", ""))
+    return {n for n in found if n.startswith(("ЛИЦО", "ТЕЛЕФОН"))}
+
+
 def cancels(t):
     row = t["sources"][0]["row"]
     text = (row["raw_type"] + " " + row["description"]).casefold()
@@ -185,15 +195,13 @@ def instalments(rows):
     """
 
     def suits(t, base):
-        row = t["sources"][0]["row"]
-        named = aliases.labels(row["description"] + row.get("merchant", ""))
         return (
             t["status"] == "unresolved"
             and t["origin"] != OWNER
             and t["kind"] in TRANSFERS | {"unknown"}
             # Встречная операция говорит о переводе между своими счетами.
             and not (t["candidates"] or t["to_accounts"] or t["to_self"])
-            and not any(n.startswith(("ЛИЦО", "ТЕЛЕФОН")) for n in named)
+            and not people(t)
             and (not t["named"] or t["merchant_key"] == base["merchant_key"])
         )
 
@@ -255,6 +263,8 @@ def entries(db, active=None):
                 # Платёж по кредиту, по которому узнан этот.
                 like=None,
                 candidates=[],
+                # Операции, с которыми владелец разъединил пару. Сами они больше не сводятся.
+                apart=[],
                 history=[],
             )
         t = result[tx]
@@ -337,6 +347,13 @@ def entries(db, active=None):
         JOIN link_groups g ON a.link=g.id WHERE a.tx<>b.tx AND g.cancelled IS NULL
         AND g.kind IN ('own','reversal')"""):
         result[a].update(pair=b, kind="transfer", status="confirmed", origin="Подтверждена пара")
+    for (
+        a,
+        b,
+    ) in db.execute("""SELECT a.tx,b.tx FROM link_members a JOIN link_members b ON a.link=b.link
+        JOIN link_groups g ON a.link=g.id WHERE a.tx<>b.tx AND g.cancelled IS NOT NULL"""):
+        if a in result and b in result:
+            result[a]["apart"].append(b)
     possible = defaultdict(list)
     for t in result.values():
         t["net"] = -t["amount"] if t["kind"] in SPENDING else 0
@@ -357,6 +374,7 @@ def entries(db, active=None):
                 for o in sorted(possible.get(-t["amount"], []), key=distance)
                 if o["account"] != t["account"] or cancels(t) or cancels(o)
             ]
+    match(result, {n for n, r in known.items() if r["own"]})
     instalments(result)
     for trip in trips.load(db).values():
         for t in result.values():
@@ -365,14 +383,50 @@ def entries(db, active=None):
     return result
 
 
+def match(rows, own):
+    """Сводит явные пары без владельца. В базу они не пишутся, поэтому откату партии не мешают."""
+
+    def obvious(a, b):
+        """Списание a и приход b. Одной суммы, даты или имени владельца мало."""
+        if OWNER in (a["origin"], b["origin"]):
+            return False
+        minutes = gap(a, b)
+        # 00:00 банк может печатать, когда времени не знает.
+        timed = minutes is not None and "00:00" not in (a["time"][:5], b["time"][:5])
+        early = a["date"] > b["date"] or (timed and trips.moment(a) > trips.moment(b))
+        close = timed and minutes <= SAME_MINUTES
+        if a["account"] == b["account"]:
+            # Отмена перевода. Имя получателя с обеих сторон должно быть одно.
+            return close and people(a) == people(b)
+        if (people(a) | people(b)) - own:
+            return False
+        if named_account(a, b):
+            return close or not early
+        # Получатель без метки тоже может быть человеком.
+        return close and (a["to_self"] or b["to_self"] or not (a["named"] or b["named"]))
+
+    while found := [
+        p for p in clear_pairs(rows) if p["sure"] and obvious(rows[p["a"]], rows[p["b"]])
+    ]:
+        for p in found:
+            for a, b in ((p["a"], p["b"]), (p["b"], p["a"])):
+                rows[a].update(
+                    pair=b, kind="transfer", status="proposed", origin=MATCHED, candidates=[]
+                )
+        for t in rows.values():
+            t["candidates"] = [o for o in t["candidates"] if rows[o]["pair"] is None]
+
+
 def clear_pairs(rows):
-    """Пары для общего подтверждения. Каждая сторона — единственный вариант для другой."""
+    """Вероятные пары. Каждая сторона — единственный вариант для другой."""
     free = {t["id"]: t for t in rows.values() if t["candidates"] and t["status"] != "confirmed"}
     found = []
 
     def collect(near, sure, why):
         options = {
-            i: [o for o in t["candidates"] if o in free and near(t, free[o])]
+            i: [
+                o for o in t["candidates"] if o in free and o not in t["apart"] and near(t, free[o])
+            ]
             for i, t in free.items()
         }
         for i, others in options.items():
@@ -493,6 +547,14 @@ def pair(db, tx, other):
 
 
 def unpair(db, tx):
+    t = entries(db).get(tx)
+    if t and t["origin"] == MATCHED:
+        # Отменённая связь запоминает, что эту пару сводить не нужно.
+        link = db.execute(
+            "INSERT INTO link_groups(kind,cancelled) VALUES('own',CURRENT_TIMESTAMP)"
+        ).lastrowid
+        db.executemany("INSERT INTO link_members VALUES(?,?)", [(link, tx), (link, t["pair"])])
+        return
     db.execute(
         """UPDATE link_groups SET cancelled=CURRENT_TIMESTAMP WHERE kind IN ('own','reversal') AND cancelled IS NULL
         AND id IN (SELECT link FROM link_members WHERE tx=?)""",

@@ -287,9 +287,12 @@ export const category = (t: Entry) => t.category || 'Без категории'
 // Название счёта часто уже начинается с банка.
 export const place = (t: Entry) => (t.account.startsWith(t.bank) ? '' : t.bank + ' · ') + t.account
 export const included = (t: Entry) => t.net !== '0'
+// Эту пару приложение нашло само, владелец её не подтверждал.
+export const matched = (t: Entry) => t.origin === 'Найдена пара'
 export function explanation(t: Entry) {
   if (t.excluded) return 'Исключено фильтром сравнения'
-  if (t.pair) return 'Подтверждённая пара · не входит в расходы'
+  if (t.pair)
+    return (matched(t) ? 'Пара найдена автоматически' : 'Подтверждённая пара') + ' · не входит в расходы'
   if (t.kind === 'refund') return 'Уменьшает расходы по дате возврата. Покупка может быть вне периода'
   if (included(t)) return kinds[t.kind] + ' · входит в расходы'
   return (t.status === 'unresolved' ? 'Назначение не подтверждено' : kinds[t.kind]) + ' · не входит в расходы'
