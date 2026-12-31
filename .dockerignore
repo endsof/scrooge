@@ -9,5 +9,6 @@
 !web/*.tsx
 !web/*.css
 !package.json
+!package-lock.json
 !tsconfig.json
 !index.html

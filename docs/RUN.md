@@ -25,6 +25,15 @@ docker compose exec dashboard python -m app.deepseek key
 
 Сначала сделайте копию базы, затем повторите `docker compose up --build -d`. Новая версия сама обновит схему при запуске, прежняя такую базу уже не откроет.
 
+## Версии библиотек
+
+Точные версии записаны в `requirements.txt` и `package-lock.json`, поэтому каждая сборка ставит одно и то же. Сами они не обновляются, в том числе ради исправлений безопасности. Первая команда обновляет библиотеки Python в пределах `requirements.in`, вторая — npm после правки версий в `package.json`. Затем нужны тесты из [AGENTS.md](../AGENTS.md).
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.12 --annotation-style line --upgrade -o requirements.txt
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/w" -w /w node:22-alpine npm install --package-lock-only
+```
+
 ## Копия базы
 
 Команда создаёт согласованный снимок работающей базы, проверяет его и никогда не заменяет существующий файл, поэтому каждый раз берите новое имя. Не копируйте рабочую базу напрямую через `docker compose cp`. Храните копии вне проекта и на другом диске.
@@ -57,7 +66,7 @@ docker compose run --rm -p 127.0.0.1:8001:8000 -e FIN_DB=/data/restored.sqlite3 
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-npm install
+npm ci
 npm run build
 python -m app.deepseek key
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log

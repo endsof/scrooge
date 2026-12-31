@@ -32,6 +32,7 @@
 | Список категорий | `CATEGORIES` в `app/contract.py`, `NEEDED` в `app/insights.py` |
 | Файлы, нужные в образе | `.dockerignore` пропускает только перечисленное, затем `COPY` в `Dockerfile` |
 | Список моделей | `MODELS` в `app/deepseek.py`, `Start` в `app/insights.py`, `models` в `web/Extract.tsx` |
+| Библиотеку или её версию | `requirements.in` или `package.json`, затем пересобрать `requirements.txt` или `package-lock.json` по `docs/RUN.md`. Руками их не правь |
 | Поведение | Документ, где оно описано, в том же коммите |
 
 ## Проверка
@@ -50,11 +51,11 @@ uvx ruff check --select E,F --ignore E501 app tests
 
 ```bash
 T=$(mktemp -d)
-git ls-files -co --exclude-standard -- app examples tests web index.html package.json tsconfig.json | xargs cp --parents -t "$T"
+git ls-files -co --exclude-standard -- app examples tests web index.html package.json package-lock.json tsconfig.json | xargs cp --parents -t "$T"
 uv pip install -q --python-version 3.12 --target "$T/py" -r requirements.txt
 docker run --rm --init --ipc=host --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHON=python3 -e PYTHONPATH=/w/py \
   -v "$T:/w" -w /w mcr.microsoft.com/playwright:v1.56.1-noble \
-  sh -ec 'npm install --no-audit --no-fund; node --experimental-strip-types tests/ui.mjs; npm run build; npm run smoke'
+  sh -ec 'npm ci --no-audit --no-fund; node --experimental-strip-types tests/ui.mjs; npm run build; npm run smoke'
 ```
 
 Изменённые файлы фронтенда форматируй Prettier с параметрами `--no-semi --single-quote --print-width 110`.

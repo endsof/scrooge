@@ -1,8 +1,8 @@
 FROM node:22-alpine AS ui
 WORKDIR /build
-COPY package.json tsconfig.json index.html ./
+COPY package.json package-lock.json tsconfig.json index.html ./
 COPY web ./web
-RUN npm install --no-audit --no-fund && npm run build
+RUN npm ci --no-audit --no-fund && npm run build
 
 FROM python:3.13-slim
 WORKDIR /opt/fin
