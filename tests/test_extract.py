@@ -66,10 +66,7 @@ class Extract(unittest.TestCase):
             u = Upload(**extract.build(c, choice))
             preview = process(c, u)
         u.token = preview["token"]
-        with db.session(True) as c:
-            process(c, u, True)
-        with db.session(True) as c:
-            extract.finish(c, choice)
+        main.confirm(main.Confirm(**u.model_dump(), source=choice))
         return preview
 
     def report(self):
@@ -154,7 +151,10 @@ class Extract(unittest.TestCase):
         extract.interrupted()
         self.assertIn("перезапустили", self.state()["jobs"][0]["error"])
         # Сеть пропала. Приложение работает, а выписку можно выбрать ещё раз.
-        with patch.dict(os.environ, DEEPSEEK_URL="http://127.0.0.1:9"):
+        with (
+            patch.dict(os.environ, DEEPSEEK_URL="http://127.0.0.1:9"),
+            patch.object(deepseek, "PAUSE", 0),
+        ):
             self.assertIn("не отвечает", self.parse(A)["error"])
         self.assertEqual(self.parse(A)["status"], "ready")
 
@@ -224,6 +224,58 @@ class Extract(unittest.TestCase):
         self.fake.queue[:] = [(503, "", ok), (200, '{"sections":1}', ok)]
         with patch.object(deepseek, "PAUSE", 0):
             self.assertEqual(self.parse(A)["status"], "ready")
+
+    def test_broken_connection(self):
+        """Обрыв связи повторяется, а запрос с истёкшим временем второй раз не оплачивается."""
+        real = deepseek.urllib.request.urlopen
+
+        def ask(*failures):
+            queue = list(failures)
+            calls = []
+
+            def urlopen(*args, **rest):
+                calls.append(args)
+                if queue:
+                    raise queue.pop(0)
+                return real(*args, **rest)
+
+            with (
+                patch.object(deepseek.urllib.request, "urlopen", urlopen),
+                patch.object(deepseek, "PAUSE", 0),
+            ):
+                try:
+                    deepseek.ask(
+                        "\nФакты\n- Расходы: {F1}\n- Продукты 24: {F2}", insights.ANSWER, "deepseek"
+                    )
+                except deepseek.ModelError as exc:
+                    return len(calls), str(exc)
+            return len(calls), ""
+
+        lost, late = ConnectionResetError(), TimeoutError()
+        wrapped = deepseek.urllib.error.URLError
+        self.assertEqual(ask(lost, wrapped(lost)), (3, ""))
+        self.assertEqual(ask(deepseek.HTTPException()), (2, ""))
+        self.assertEqual(ask(lost, lost, lost), (3, "DeepSeek не отвечает"))
+        for failure in (late, wrapped(late)):
+            self.assertEqual(ask(failure), (1, "DeepSeek не отвечает"))
+
+    def test_import_is_whole(self):
+        """Партия и связь счетов записываются вместе, иначе повторить импорт было бы нельзя."""
+        job = self.parse(A)
+        choice = extract.Choice(
+            jobs=[job["id"]], accounts={p["key"]: p["suggested"] for p in job["parts"]}
+        )
+        with db.session() as c:
+            u = Upload(**extract.build(c, choice))
+            u.token = process(c, u)["token"]
+        body = main.Confirm(**u.model_dump(), source=choice)
+        with patch.object(aliases, "assign", side_effect=ValueError("сбой")):
+            self.assertRaises(ValueError, main.confirm, body)
+        self.assertEqual(self.report()["batches"], [])
+        self.assertEqual(self.state()["jobs"][0]["status"], "ready")
+        main.confirm(body)
+        self.assertEqual(self.state()["jobs"], [])
+        self.assertTrue(any(a["own"] and a["account"] for a in self.report()["aliases"]))
 
     def analyse(self, wait=True, model="deepseek", **filters):
         f = report.Filters(**filters)
@@ -786,14 +838,24 @@ class Extract(unittest.TestCase):
         def date(rows):
             rows[0]["date"] = "2026-12-25"
 
+        def compact(rows):
+            rows[0]["date"] = "20261102"
+
+        def week(rows):
+            rows[0]["date"] = "2026-W45-1"
+
         def lost(rows):
             del rows[4:]
 
-        for change, text in ((date, "ошиблась в операциях · 1, страницы 1"), (lost, "Приход")):
+        wrong = "ошиблась в операциях · 1, страницы 1"
+        for change, text in ((date, wrong), (compact, wrong), (week, wrong), (lost, "Приход")):
             with patch.object(extract, "ask", ask):
                 job = self.parse(A)
             self.assertEqual(job["status"], "failed")
             self.assertIn(text, job["error"])
+        # Из неожиданной ошибки виден только её вид, в тексте могла быть строка выписки.
+        with patch.object(extract, "divide", side_effect=ValueError("KOFE DOMA")):
+            self.assertEqual(self.parse(A)["error"], "Сбой разбора · ValueError")
         # Неудачный разбор не запоминается, следующий выбор файла запускает его заново.
         self.assertEqual(self.parse(A)["status"], "ready")
 

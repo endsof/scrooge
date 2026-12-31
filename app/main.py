@@ -70,10 +70,19 @@ def preview(upload: importer.Upload):
         return wire(importer.process(conn, upload))
 
 
+class Confirm(importer.Upload):
+    # Разобранные PDF, из которых собрана партия.
+    source: extract.Choice | None = None
+
+
 @app.post("/api/confirm")
-def confirm(upload: importer.Upload):
+def confirm(upload: Confirm):
+    # Партия, связь счетов и очередь выписок записываются вместе или не записываются совсем.
     with db.session(True) as conn:
-        return wire(importer.process(conn, upload, True))
+        result = importer.process(conn, upload, True)
+        if upload.source:
+            extract.finish(conn, upload.source)
+        return wire(result)
 
 
 @app.post("/api/report")
@@ -159,12 +168,6 @@ def extract_state():
 def extract_build(choice: extract.Choice):
     with db.session() as conn:
         return extract.build(conn, choice)
-
-
-@app.post("/api/extract/finish")
-def extract_finish(choice: extract.Choice):
-    with db.session(True) as conn:
-        extract.finish(conn, choice)
 
 
 @app.post("/api/extract/remove/{job}")

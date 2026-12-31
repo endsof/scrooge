@@ -146,13 +146,6 @@ def tidy(category):
     return next((c for c in CATEGORIES if c.casefold() == name.casefold()), name)
 
 
-def unique(items):
-    result = dict(items)
-    if len(result) != len(items):
-        raise ValueError("Повтор ключа JSON")
-    return result
-
-
 def errors(exc):
     return ", ".join(".".join(map(str, e["loc"])) for e in exc.errors()[:10])
 
@@ -161,19 +154,17 @@ def parse(transactions, statements):
     if "\x00" in transactions or "\x00" in statements:
         raise ValueError("Недопустимый нулевой символ")
     try:
-        manifest = Manifest.model_validate(
-            json.loads(statements.removeprefix("\ufeff"), object_pairs_hook=unique)
-        )
+        manifest = Manifest.model_validate(json.loads(statements))
     except ValidationError as exc:
         raise ValueError("Неверные поля JSON (нужна версия 1.1) — " + errors(exc)) from None
     except (ValueError, RecursionError):
-        raise ValueError("Повреждён JSON или повтор ключа") from None
+        raise ValueError("Повреждён JSON") from None
     docs = manifest.statements
     ids = {s.statement_id for s in docs}
     if len(ids) != len(docs):
         raise ValueError("Повтор statement_id")
     groups = defaultdict(list)
-    reader = csv.reader(io.StringIO(transactions.removeprefix("\ufeff"), newline=""), strict=True)
+    reader = csv.reader(io.StringIO(transactions, newline=""), strict=True)
     try:
         header = next(reader, None)
         if header != list(Row.model_fields):

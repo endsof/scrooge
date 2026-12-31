@@ -406,7 +406,7 @@ def match(rows, own):
         return close and (a["to_self"] or b["to_self"] or not (a["named"] or b["named"]))
 
     while found := [
-        p for p in clear_pairs(rows) if p["sure"] and obvious(rows[p["a"]], rows[p["b"]])
+        p for p in clear_pairs(rows, True) if p["sure"] and obvious(rows[p["a"]], rows[p["b"]])
     ]:
         for p in found:
             for a, b in ((p["a"], p["b"]), (p["b"], p["a"])):
@@ -417,10 +417,14 @@ def match(rows, own):
             t["candidates"] = [o for o in t["candidates"] if rows[o]["pair"] is None]
 
 
-def clear_pairs(rows):
-    """Вероятные пары. Каждая сторона — единственный вариант для другой."""
+def clear_pairs(rows, strict=False):
+    """Вероятные пары. Каждая сторона — единственный вариант для другой.
+
+    Операции из более вероятной пары для остальных уже не вариант. strict оставляет их вариантом:
+    эту пару владелец ещё не подтвердил, и сводить остальные без него рано.
+    """
     free = {t["id"]: t for t in rows.values() if t["candidates"] and t["status"] != "confirmed"}
-    found = []
+    found, taken = [], set()
 
     def collect(near, sure, why):
         options = {
@@ -433,11 +437,14 @@ def clear_pairs(rows):
             t = free[i]
             if t["amount"] < 0 and len(others) == 1 and options[others[0]] == [i]:
                 other = free[others[0]]
+                if taken & {i, other["id"]}:
+                    continue
                 if sure or t["date"] == other["date"]:
                     found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure, why=why))
-        for item in found:
-            free.pop(item["a"], None)
-            free.pop(item["b"], None)
+        taken.update(i for item in found for i in (item["a"], item["b"]))
+        if not strict:
+            for i in taken:
+                free.pop(i, None)
 
     def close(a, b):
         minutes = gap(a, b)

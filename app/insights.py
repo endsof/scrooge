@@ -198,7 +198,8 @@ def cleaned(rows, masker):
         name = ledger.outward(r) if r["named"] else UNNAMED
         name = re.sub(r"[{}«»]", "", masker.hide(name)).strip() or UNNAMED
         category = re.sub(r"[{}«»]", "", masker.hide(r["category"])).strip()
-        key = ledger.merchant_key(name)
+        # Название у покупок без продавца общее, но это разные продавцы.
+        key = r["merchant_key"] if name == UNNAMED else ledger.merchant_key(name)
         result.append(dict(r, merchant=name, merchant_key=key, category=category))
     return result
 
@@ -300,7 +301,7 @@ def describe(fact, data, rows, f):
             "дней с покупками " + fact("Дни с покупками", days(m["days_with_purchases"]), bought),
         )
 
-    once = set(report.oneoffs(rows))
+    once = set(data["oneoffs"])
     fact.group("По месяцам")
     for lo, hi in cuts:
         part = [r for r in spent if lo <= r["date"] <= hi]
@@ -357,11 +358,13 @@ def describe(fact, data, rows, f):
         fact.line(name, *parts, *monthly(name, group))
 
     fact.group("Продавцы (до возвратов)")
-    shops = report.merchants(rows)
+    # Покупки без продавца здесь занимают одну строку, описаний модель не видит.
+    sold = [dict(r, merchant_key=ledger.merchant_key(r["merchant"])) for r in bought]
+    shops = report.merchants(sold)
     often = sorted(shops, key=lambda s: (-s["count"], -s["gross"]))[:10]
     for s in [s for i, s in enumerate(shops) if i < 25 or s in often]:
         name = fact.name(s["name"])
-        group = [r for r in bought if r["merchant_key"] == s["key"]]
+        group = [r for r in sold if r["merchant_key"] == s["key"]]
         kinds = Counter(r["category"] or report.NO_CATEGORY for r in group)
         fact.line(
             f"{name} ({', '.join(k for k, _ in kinds.most_common(2))})",
@@ -638,7 +641,7 @@ def scope(conn, f):
 def headline(data):
     """Из чего сложились расходы. Каждая операция входит только в одну часть."""
     rows = [r for r in data["rows"] if r["selected"] and not r["excluded"] and r["net"]]
-    once = set(report.oneoffs(rows))
+    once = set(data["oneoffs"])
     whole = total(rows)
     groups = [
         ("Крупные разовые покупки", [r for r in rows if r["id"] in once]),

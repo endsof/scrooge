@@ -226,8 +226,7 @@ export function Import({ data, reload }: { data: Report; reload: (done: boolean 
               }
               onClick={() =>
                 run(async () => {
-                  await api('confirm', { ...upload, token: preview.token, reason })
-                  if (choice) await api('extract/finish', choice)
+                  await api('confirm', { ...upload, token: preview.token, reason, source: choice })
                   reset()
                   setVersion(version + 1)
                   await reload(true)

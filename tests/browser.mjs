@@ -90,10 +90,15 @@ try {
   await page.route('**/api/extract/*', async (route) => {
     const answers = sample
     if (!answers) return route.continue()
-    const action = route.request().url().split('/').pop()
-    // После импорта выписка уходит из очереди, дальше отвечает настоящий сервер.
-    if (action === 'finish') sample = undefined
-    await route.fulfill({ json: answers[action] })
+    await route.fulfill({ json: answers[route.request().url().split('/').pop()] })
+  })
+  await page.route('**/api/confirm', async (route) => {
+    if (!sample) return route.continue()
+    // Такой выписки в очереди сервера нет. После импорта дальше отвечает он сам.
+    sample = undefined
+    const { source, ...body } = route.request().postDataJSON()
+    assert.deepEqual(source.jobs, [1])
+    await route.continue({ postData: body })
   })
   async function preview(name) {
     const read = (file) => readFile('examples/' + name + '/' + file, 'utf8')
@@ -101,7 +106,6 @@ try {
     sample = {
       state: { jobs: [job], accounts: [], connected: true },
       build: { transactions: await read('transactions.csv'), statements: await read('statements.json') },
-      finish: {},
     }
     await page.reload()
     await nav('Импорт')
@@ -210,6 +214,35 @@ try {
   await click('← К обзору')
   await total(8331)
   await page.getByText(/Расходы выросли на/).waitFor()
+  await page.getByRole('heading', { name: 'Март и предыдущий месяц' }).waitFor()
+  // Неполный месяц сравнивается по тем же числам, поэтому дни между отрезками не открываются.
+  let report
+  await page.route('**/api/report', async (route) => {
+    const response = await route.fetch()
+    report = await response.json()
+    report.comparison.before.end = '2026-02-07'
+    report.comparison.after.end = '2026-03-07'
+    await route.fulfill({ response, json: report })
+  })
+  await click('Весь период')
+  await total(15431)
+  const { before, after, up, down } = report.comparison
+  const spent = (name, spans) =>
+    report.rows.filter(
+      (t) =>
+        t.net !== '0' &&
+        (t.category || 'Без категории') === name &&
+        spans.some((s) => t.date >= s.start && t.date <= s.end),
+    ).length
+  const whole = [{ start: before.start, end: after.end }]
+  const move = [...up, ...down].find((m) => spent(m.name, [before, after]) < spent(m.name, whole))
+  await page.locator('.columns3 .item').filter({ hasText: move.name }).click()
+  await page.getByRole('heading', { name: move.name, exact: true }).waitFor()
+  assert.equal(await page.locator('.row').count(), spent(move.name, [before, after]))
+  await click('← К обзору')
+  await page.unroute('**/api/report')
+  await click('Мар')
+  await total(8331)
   await page.locator('.marked .row').first().click()
   await page.getByRole('dialog').waitFor()
   await click('Закрыть ×')
@@ -430,9 +463,6 @@ try {
   await nav('На разбор')
   // Пара с номером счёта сведена сама, о незнакомом телефоне приложение спрашивает.
   await page.getByText(/пар · 5/).waitFor()
-  await page.getByText(/получатель или отправитель — вы/).waitFor()
-  if (process.env.SHOTS)
-    await page.screenshot({ path: path.join(process.env.SHOTS, 'Пары-390.png'), fullPage: true })
   await page.getByText(/получатель или отправитель — вы/).waitFor()
   if (process.env.SHOTS)
     await page.screenshot({ path: path.join(process.env.SHOTS, 'Пары-390.png'), fullPage: true })

@@ -86,7 +86,14 @@ def ask(prompt, schema, model):
                 continue
             reason = reasons.get(exc.code, f"DeepSeek вернул ошибку {exc.code}")
             raise ModelError(reason) from None
-        except (OSError, HTTPException, ValueError):
+        except (OSError, HTTPException) as exc:
+            # Обрыв повторяем. Истёкшее время — нет: ответ долгий и мог быть уже оплачен.
+            late = isinstance(getattr(exc, "reason", exc), TimeoutError)
+            if attempt < 2 and not late:
+                time.sleep(PAUSE * (attempt + 1))
+                continue
+            raise ModelError("DeepSeek не отвечает") from None
+        except ValueError:
             raise ModelError("DeepSeek не отвечает") from None
     used = reply.get("usage") or {}
     text = "".join(

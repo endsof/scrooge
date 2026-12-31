@@ -484,7 +484,11 @@ function Comparison({ data, show }: Props) {
           onClick={() =>
             show({
               title: m.name,
-              test: (t) => included(t) && category(t) === m.name,
+              // У неполного месяца между отрезками остаются дни, которых в сравнении нет.
+              test: (t) =>
+                included(t) &&
+                category(t) === m.name &&
+                [c.before, c.after].some((s) => t.date >= s.start && t.date <= s.end),
               range: [c.before.start, c.after.end],
             })
           }
@@ -505,7 +509,7 @@ function Comparison({ data, show }: Props) {
         <div>
           <h3>
             <Icon name="clock" />
-            Последний месяц и предыдущий
+            {month(c.after.start, data.months, true)} и предыдущий месяц
           </h3>
           {side(c.after)}
           {side(c.before)}
@@ -652,7 +656,7 @@ function Loans({ data, show }: Props) {
       </div>
       <small>
         Отдельно от расходов, за все месяцы. Банк, со счёта которого заплатили. Погашение своей кредитки
-        уходит отсюда, когда подтверждена пара.
+        уходит отсюда, когда найдена пара.
       </small>
       <strong>{money(total)}</strong>
       <Table data={data} title="Банк" exact rows={rows} show={show} />

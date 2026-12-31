@@ -9,10 +9,14 @@ SPACES = dict.fromkeys(map(ord, "\u00a0\u2007\u2009\u202f\t"), " ")
 MONTHS = "янв фев мар апр ма[йя] июн июл авг сен окт ноя дек".split()
 
 
+class PdfError(ValueError):
+    """Причина для владельца. Текст выписки сюда не попадает."""
+
+
 def read(data):
     """Возвращает непустые строки с номером страницы. PDF не записывается на диск."""
     if not data.startswith(b"%PDF-"):
-        raise ValueError("Это не PDF")
+        raise PdfError("Это не PDF")
     try:
         done = subprocess.run(
             ["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"],
@@ -21,11 +25,11 @@ def read(data):
             timeout=60,
         )
     except FileNotFoundError:
-        raise ValueError("Не установлен pdftotext из пакета poppler-utils") from None
+        raise PdfError("Не установлен pdftotext из пакета poppler-utils") from None
     except subprocess.TimeoutExpired:
-        raise ValueError("PDF читается слишком долго") from None
+        raise PdfError("PDF читается слишком долго") from None
     if done.returncode:
-        raise ValueError("PDF не читается. Возможно, он повреждён или защищён паролем")
+        raise PdfError("PDF не читается. Возможно, он повреждён или защищён паролем")
     pages = done.stdout.decode("utf8", "replace").split("\f")[:-1]
     lines = [
         (page, line.translate(SPACES).rstrip())
@@ -34,7 +38,7 @@ def read(data):
         if line.strip()
     ]
     if sum(len(line) for _, line in lines) < 100:
-        raise ValueError("В PDF нет текста. Похоже на скан, такие файлы не поддерживаются")
+        raise PdfError("В PDF нет текста. Похоже на скан, такие файлы не поддерживаются")
     return len(pages), lines
 
 

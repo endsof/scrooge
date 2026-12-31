@@ -136,6 +136,20 @@ class Finance(unittest.TestCase):
         self.assertEqual(self.category("Проживание"), 250000)
         self.assertEqual(self.load(upload("overlap"))["new_transactions"], 1)
 
+    def test_rollback_after_undo(self):
+        """Откату мешает действующая правка, а отменённая — нет."""
+        tx = self.month()["d06"]
+        self.spend(tx)
+        self.spend(tx, once=True)
+        for left in (1, 0):
+            with db.session(True) as c:
+                self.assertRaises(ValueError, rollback, c, 1)
+                ledger.undo(c, tx)
+                self.assertEqual(bool(ledger.entries(c)[tx]["decision"]), bool(left))
+        with db.session(True) as c:
+            rollback(c, 1)
+        self.assertEqual(self.report()["rows"], [])
+
     def test_atomic_failure_and_stale_preview(self):
         u = upload()
         self.preview(u)
@@ -348,7 +362,7 @@ class Finance(unittest.TestCase):
 
     def test_reverse_and_text(self):
         u = upload()
-        u.transactions = "\ufeff" + u.transactions.replace("Кафе, зал 1", '=1+1, <i>""зал""</i>')
+        u.transactions = u.transactions.replace("Кафе, зал 1", '=1+1, <i>""зал""</i>')
         doc, rows = parse(u.transactions, u.statements)[1][0]
         self.assertEqual(
             reconcile(
@@ -806,6 +820,32 @@ class Finance(unittest.TestCase):
         self.assertEqual([-a["amount"] for a, _ in self.matched()], [100000])
         self.assertEqual([p["sure"] for p in self.report()["clear_pairs"]], [True, True])
 
+    def test_pair_waiting_for_owner(self):
+        """Операция из неподтверждённой пары остаётся вариантом, и соседний перевод ждёт вместе с ней."""
+        with db.session(True) as c:
+            c.execute(
+                """INSERT INTO aliases(id,kind,value,shown,own,account)
+                VALUES(1,'СЧЁТ','2222','*2222',1,'two')"""
+            )
+
+        def move(account, amount, text, time):
+            self.transfers(("2026-03-05", amount, text, dict(time=time)), account=account)
+
+        move("one", -100000, "Перевод [ЛИЦО2] на [СЧЁТ1]", "12:00")
+        move("two", 100000, "Пополнение", "12:02")
+        move("three", -100000, "Перевод", "12:03")
+        move("four", 100000, "Пополнение", "12:04")
+        self.assertEqual(self.matched(), [])
+        found = self.report()["clear_pairs"]
+        self.assertEqual([p["why"] for p in found], ["номер счёта совпал", ""])
+        # После ответа владельца у второго перевода остаётся один вариант.
+        with db.session(True) as c:
+            ledger.pair(c, found[0]["a"], found[0]["b"])
+        self.assertEqual(
+            [(a["account"], b["account"]) for a, b in self.matched()], [("three", "four")]
+        )
+        self.assertEqual(self.report()["clear_pairs"], [])
+
     def test_rules(self):
         self.suggestions()
         plan = self.rule("Капремонт", save=False, kind="expense")
@@ -867,11 +907,11 @@ class Finance(unittest.TestCase):
         self.assertEqual((t["category"], t["origin"]), ("Дом и ремонт", ledger.RULE))
         # Правило переживает откат и повторный импорт.
         with db.session(True) as c:
-            self.assertRaises(ValueError, rollback, c, 1)
-        self.load(upload())
-        with db.session(True) as c:
-            rollback(c, 2)
-        self.assertEqual(len(self.report()["rules"]), 1)
+            rollback(c, 1)
+        self.assertEqual((self.report()["rows"], len(self.report()["rules"])), ([], 1))
+        self.load(upload("suggestions"))
+        t = self.by_row()["demo_main", 8]
+        self.assertEqual((t["category"], t["origin"]), ("Дом и ремонт", ledger.RULE))
 
     def overview(self, data):
         return {
@@ -1156,6 +1196,40 @@ class Finance(unittest.TestCase):
         self.assertEqual(kinds["Продукты · март (неполный)"], kinds["Продукты · февраль"])
         self.assertIn("Продукты · март", [v["label"] for v in full.values])
         self.assertNotIn("март (неполный)", full.text)
+
+    def test_insights_oneoffs(self):
+        """Крупные разовые покупки те же, что в обзоре, а продавцы без названия не склеиваются."""
+
+        def buy(day, amount, text, **fields):
+            return day, -amount, text, dict(hint="expense", raw_type="Оплата") | fields
+
+        self.transfers(
+            *(buy(f"2026-02-{n:02}", 10000, "Кафе", merchant="Кафе") for n in range(1, 21)),
+            buy("2026-03-01", 200000, "Стол", merchant="Склад"),
+            buy("2026-03-02", 9000000, "Мебель на заказ"),
+            buy("2026-03-03", 8000000, "Ремонт окон"),
+            *(buy(f"2026-03-{n}", 5000, f"Киоск {'абв'[n - 20]}") for n in (20, 21, 22)),
+            *(buy(f"2026-03-{n}", 7000, "Абонемент") for n in (24, 25, 26)),
+        )
+        amounts = {r["id"]: -r["amount"] for r in self.report()["rows"]}
+        for period in ({}, dict(start="2026-03-01", end="2026-03-31")):
+            filters = report.Filters(**period)
+            with db.session() as c:
+                fact = insights.collect(c, filters)[0]
+                parts = insights.view(c, filters)["headline"]["parts"]
+            large = next(p for p in parts if p["name"] == "Крупные разовые покупки")
+            self.assertEqual({*large["rows"]}, {*self.report()["oneoffs"]})
+            usual = next(
+                v for v in fact.values if v["label"].endswith("без крупных разовых покупок")
+            )
+            self.assertFalse({*usual["rows"]} & {*large["rows"]})
+            # Одинаковая сумма в трёх разных киосках — не повторяющийся платёж.
+            again = [v for v in fact.values if v["label"].endswith("повторяющаяся сумма")]
+            self.assertEqual(
+                sorted(amounts[v["rows"][0]] for v in again if insights.UNNAMED in v["label"]),
+                [7000],
+            )
+        self.assertEqual({amounts[i] for i in self.report()["oneoffs"]}, {200000, 9000000, 8000000})
 
     def test_insights_savings(self):
         """Экономия не считается от разовых покупок и необходимых расходов."""
