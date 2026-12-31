@@ -160,6 +160,12 @@ def named_account(a, b):
     return b["account"] in a["to_accounts"] or a["account"] in b["to_accounts"]
 
 
+def elsewhere(a, b):
+    """Назван другой счёт владельца, а не вторая сторона. Отмена счёта не меняет."""
+    named = a["to_accounts"] or b["to_accounts"]
+    return bool(named) and a["account"] != b["account"] and not named_account(a, b)
+
+
 def people(t):
     """Метки имён и телефонов в операции."""
     row = t["sources"][0]["row"]
@@ -440,7 +446,8 @@ def clear_pairs(rows, strict=False):
                 if taken & {i, other["id"]}:
                     continue
                 if sure or t["date"] == other["date"]:
-                    found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure, why=why))
+                    reason = why or ("назван другой счёт" if elsewhere(t, other) else "")
+                    found.append(dict(a=i, b=other["id"], gap=gap(t, other), sure=sure, why=reason))
         taken.update(i for item in found for i in (item["a"], item["b"]))
         if not strict:
             for i in taken:
@@ -448,7 +455,7 @@ def clear_pairs(rows, strict=False):
 
     def close(a, b):
         minutes = gap(a, b)
-        return minutes is not None and minutes <= PAIR_MINUTES
+        return minutes is not None and minutes <= PAIR_MINUTES and not elsewhere(a, b)
 
     collect(
         lambda a, b: named_account(a, b) and days_apart(a, b) <= PAIR_DAYS,
@@ -457,11 +464,13 @@ def clear_pairs(rows, strict=False):
     )
     collect(close, True, "")
     collect(
-        lambda a, b: (a["to_self"] or b["to_self"]) and days_apart(a, b) <= 1,
+        lambda a, b: (
+            (a["to_self"] or b["to_self"]) and days_apart(a, b) <= 1 and not elsewhere(a, b)
+        ),
         True,
         "получатель или отправитель — вы",
     )
-    # Время не указано или расходится. Такую пару владелец отмечает сам.
+    # Время не указано или расходится либо назван другой счёт. Такую пару владелец отмечает сам.
     collect(lambda a, b: days_apart(a, b) <= 1, False, "")
     return found
 

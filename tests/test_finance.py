@@ -846,6 +846,45 @@ class Finance(unittest.TestCase):
         )
         self.assertEqual(self.report()["clear_pairs"], [])
 
+    def test_pair_with_another_account(self):
+        """В переводе назван другой свой счёт. Совпавшее время этого не перевешивает."""
+        with db.session(True) as c:
+            c.execute(
+                """INSERT INTO aliases(id,kind,value,shown,own,account)
+                VALUES(1,'СЧЁТ','5555','*5555',1,'five'),(2,'ЛИЦО','x','Я',1,NULL)"""
+            )
+        out, come = "Перевод на [СЧЁТ1]", "Пополнение"
+        self.transfers(
+            ("2026-03-05", -100000, out, dict(time="12:00")),
+            ("2026-03-06", -200000, out + " [ЛИЦО2]", dict(time="12:00")),
+            ("2026-03-07", -300000, "Перевод", dict(time="12:00")),
+            # Отмена в пределах одного счёта сводится, хотя назван ещё один.
+            ("2026-03-08", -400000, out, dict(time="12:00")),
+            ("2026-03-08", 400000, "Отмена: " + out, dict(time="12:02")),
+            account="one",
+        )
+        self.transfers(
+            ("2026-03-05", 100000, come, dict(time="12:03")),
+            ("2026-03-06", 200000, come, dict(time="12:03")),
+            ("2026-03-07", 300000, come + " с [СЧЁТ1]", dict(time="12:03")),
+            account="four",
+        )
+        self.assertEqual([-a["amount"] for a, _ in self.matched()], [400000])
+        found = self.report()["clear_pairs"]
+        self.assertEqual(
+            [(p["sure"], p["why"]) for p in found], [(False, "назван другой счёт")] * 3
+        )
+        # Такой перевод не мешает свести то же поступление с другим, где счёт не назван.
+        self.transfers(("2026-03-05", -100000, "Перевод", dict(time="12:04")), account="three")
+        self.assertEqual(
+            [(a["account"], b["account"]) for a, b in self.matched()],
+            [("three", "four"), ("one", "one")],
+        )
+        # Владелец может подтвердить пару сам.
+        with db.session(True) as c:
+            ledger.pair(c, found[1]["a"], found[1]["b"])
+        self.assertEqual(len(self.report()["clear_pairs"]), 1)
+
     def test_rules(self):
         self.suggestions()
         plan = self.rule("Капремонт", save=False, kind="expense")
